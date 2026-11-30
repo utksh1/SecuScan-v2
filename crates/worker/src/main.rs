@@ -51,15 +51,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     secuscan_exec::native::set_db_pool(pool.clone());
 
     let worker_id = uuid::Uuid::new_v4().to_string();
-    let name = env_or("SECUSCAN_WORKER_NAME", &format!("worker-{}", &worker_id[..8]));
+    let name = env_or(
+        "SECUSCAN_WORKER_NAME",
+        &format!("worker-{}", &worker_id[..8]),
+    );
     let tags: Vec<String> = env_or("SECUSCAN_WORKER_TAGS", "")
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let max_concurrent: i64 = env_or("SECUSCAN_WORKER_MAX_CONCURRENT", "4").parse().unwrap_or(4);
+    let max_concurrent: i64 = env_or("SECUSCAN_WORKER_MAX_CONCURRENT", "4")
+        .parse()
+        .unwrap_or(4);
     let poll_interval = Duration::from_secs(
-        env_or("SECUSCAN_WORKER_POLL_SECS", "2").parse().unwrap_or(2).max(1),
+        env_or("SECUSCAN_WORKER_POLL_SECS", "2")
+            .parse()
+            .unwrap_or(2)
+            .max(1),
     );
     let idle_exit_secs: Option<u64> = std::env::var("SECUSCAN_WORKER_IDLE_EXIT")
         .ok()
@@ -122,11 +130,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Execute one claimed task: same `execute_task` path as the API's manager.
-async fn run_task(
-    pool: sqlx::SqlitePool,
-    worker_id: String,
-    task: secuscan_db::models::TaskRow,
-) {
+async fn run_task(pool: sqlx::SqlitePool, worker_id: String, task: secuscan_db::models::TaskRow) {
     let started = std::time::Instant::now();
     let _ = repo::tasks::mark_running(&pool, &task.id).await;
 
@@ -144,7 +148,10 @@ async fn run_task(
                 repo::tasks::FinishTask {
                     status: secuscan_core::models::TaskStatus::Failed,
                     exit_code: None,
-                    error: Some(&format!("plugin `{}` not available on this worker", task.plugin_id)),
+                    error: Some(&format!(
+                        "plugin `{}` not available on this worker",
+                        task.plugin_id
+                    )),
                     stats_json: "{}",
                     output: "",
                     output_truncated: false,
@@ -158,10 +165,7 @@ async fn run_task(
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<secuscan_exec::EventEnvelope>(4096);
-    let sink = secuscan_exec::EventSink::new(
-        uuid::Uuid::new_v4(),
-        tx,
-    );
+    let sink = secuscan_exec::EventSink::new(uuid::Uuid::new_v4(), tx);
     // Persist events exactly like the API's recorder (task_events table).
     let rec_pool = pool.clone();
     let rec_ts = secuscan_db::now();
@@ -189,10 +193,7 @@ async fn run_task(
         serde_json::from_str(&task.inputs_json).unwrap_or_default();
 
     let outcome = secuscan_exec::execute_task(
-        &manifest,
-        &inputs,
-        &sink,
-        cancel,
+        &manifest, &inputs, &sink, cancel,
         None, // auth profiles resolve on the API side; workers run unauthenticated
         None, // OOB context: the receiver lives in the API process
         None, // max_scan_time: the API's manager caps when it spawns locally

@@ -100,11 +100,19 @@ pub fn extract_features(body: &str, requested_path: Option<&str>) -> Soft404Feat
         .and_then(|(i, _)| {
             let rest = &lower[i..];
             let open_end = rest.find('>').unwrap_or(0);
-            rest[open_end..].find("</title>").map(|j| rest[open_end + 1..open_end + j].to_string())
+            rest[open_end..]
+                .find("</title>")
+                .map(|j| rest[open_end + 1..open_end + j].to_string())
         })
         .unwrap_or_default();
-    let title_error_hits = ERROR_KEYWORDS.iter().filter(|k| title.contains(**k)).count();
-    let body_error_hits = ERROR_KEYWORDS.iter().filter(|k| lower.contains(**k)).count();
+    let title_error_hits = ERROR_KEYWORDS
+        .iter()
+        .filter(|k| title.contains(**k))
+        .count();
+    let body_error_hits = ERROR_KEYWORDS
+        .iter()
+        .filter(|k| lower.contains(**k))
+        .count();
 
     let requested_path_echo = requested_path
         .and_then(|p| p.split('/').filter(|s| !s.is_empty()).next_back())
@@ -348,7 +356,7 @@ admin_backups.sql (400 MB). Download from the archive browser.</p></body></html>
     #[test]
     fn bare_404_text_is_a_hit() {
         assert!(is_likely_soft_404("404 not found", None));
-        assert!(!is_likely_soft_404(&( "x".repeat(2000)), None));
+        assert!(!is_likely_soft_404(&("x".repeat(2000)), None));
     }
 
     /// Fixture-set precision: on the labeled fixtures above the classifier

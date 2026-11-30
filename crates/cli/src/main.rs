@@ -535,7 +535,6 @@ mod tests {
     }
 }
 
-
 /// Remote scan mode (Sprint 4, issue #34): drives a SecuScan server's REST
 /// API from CI — launch, poll to completion, apply a severity gate.
 async fn run_remote(
@@ -629,7 +628,9 @@ async fn run_remote(
     }
 
     // Fetch findings (final gate input).
-    let mut req = client.get(format!("{base}/api/v1/findings?task_id={task_id}&limit=1000"));
+    let mut req = client.get(format!(
+        "{base}/api/v1/findings?task_id={task_id}&limit=1000"
+    ));
     if !key.is_empty() {
         req = req.header("x-api-key", &key);
     }

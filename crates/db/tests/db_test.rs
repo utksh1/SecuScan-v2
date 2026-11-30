@@ -361,22 +361,32 @@ async fn dashboard_counters() {
 #[sqlx::test]
 async fn oob_expired_handlers_purge_with_hits(pool: sqlx::SqlitePool) {
     use secuscan_db::repo;
-    let user = repo::users::create(&pool, "oob-purge@test.local", "Purge Fixture", "h", "scanner")
-        .await
-        .unwrap();
+    let user = repo::users::create(
+        &pool,
+        "oob-purge@test.local",
+        "Purge Fixture",
+        "h",
+        "scanner",
+    )
+    .await
+    .unwrap();
     // ttl_seconds = -1 → already expired at creation.
     let h = repo::oob::create_handler(&pool, None, &user.id, "expired-h", "http_logger", "{}", -1)
         .await
         .unwrap();
-    let live = repo::oob::create_handler(&pool, None, &user.id, "live-h", "http_logger", "{}", 3_600)
-        .await
-        .unwrap();
+    let live =
+        repo::oob::create_handler(&pool, None, &user.id, "live-h", "http_logger", "{}", 3_600)
+            .await
+            .unwrap();
     repo::oob::record_hit(&pool, &h.id, None, r#"{"method":"GET"}"#)
         .await
         .unwrap();
 
     let purged = repo::oob::purge_expired(&pool).await.unwrap();
-    assert!(purged >= 2, "expired handler + its hit purged (got {purged})");
+    assert!(
+        purged >= 2,
+        "expired handler + its hit purged (got {purged})"
+    );
 
     let remaining = repo::oob::list_handlers(&pool, None).await.unwrap();
     assert_eq!(remaining.len(), 1, "only the live handler remains");
@@ -411,29 +421,52 @@ async fn worker_claims_are_atomic_and_stale_claims_release(pool: sqlx::SqlitePoo
     }
 
     // Two workers claim — never the same task.
-    let t1 = repo::tasks::claim_next(&pool, "worker-a").await.unwrap().unwrap();
-    let t2 = repo::tasks::claim_next(&pool, "worker-b").await.unwrap().unwrap();
+    let t1 = repo::tasks::claim_next(&pool, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
+    let t2 = repo::tasks::claim_next(&pool, "worker-b")
+        .await
+        .unwrap()
+        .unwrap();
     assert_ne!(t1.id, t2.id, "atomic claim: no double-claim");
     assert_eq!(t1.claimed_by.as_deref(), Some("worker-a"));
     assert_eq!(t2.claimed_by.as_deref(), Some("worker-b"));
     // Pool exhausted.
-    assert!(repo::tasks::claim_next(&pool, "worker-c").await.unwrap().is_none());
+    assert!(repo::tasks::claim_next(&pool, "worker-c")
+        .await
+        .unwrap()
+        .is_none());
 
     // Release one claim → claimable again.
-    repo::tasks::release_claim(&pool, &t1.id, "worker-a").await.unwrap();
-    let again = repo::tasks::claim_next(&pool, "worker-a").await.unwrap().unwrap();
+    repo::tasks::release_claim(&pool, &t1.id, "worker-a")
+        .await
+        .unwrap();
+    let again = repo::tasks::claim_next(&pool, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(again.id, t1.id, "released task is re-claimable");
 
     // Free a task for the zombie-claim phase.
-    repo::tasks::release_claim(&pool, &t2.id, "worker-b").await.unwrap();
-    // Register a worker, backdate its heartbeat, claim a task as it, then
-    // verify the stale-claim sweeper releases it.
-    repo::misc::register_worker(&pool, "worker-z", "zombie", "[]", 2).await.unwrap();
-    sqlx::query("UPDATE workers SET last_heartbeat = '2020-01-01T00:00:00.000Z' WHERE id = 'worker-z'")
-        .execute(&pool)
+    repo::tasks::release_claim(&pool, &t2.id, "worker-b")
         .await
         .unwrap();
-    let t3 = repo::tasks::claim_next(&pool, "worker-z").await.unwrap().unwrap();
+    // Register a worker, backdate its heartbeat, claim a task as it, then
+    // verify the stale-claim sweeper releases it.
+    repo::misc::register_worker(&pool, "worker-z", "zombie", "[]", 2)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE workers SET last_heartbeat = '2020-01-01T00:00:00.000Z' WHERE id = 'worker-z'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let t3 = repo::tasks::claim_next(&pool, "worker-z")
+        .await
+        .unwrap()
+        .unwrap();
     let released = repo::tasks::release_stale_claims(&pool, 120).await.unwrap();
     assert!(released.contains(&t3.id), "zombie worker's claim released");
     let requeued = repo::tasks::get(&pool, &t3.id).await.unwrap();

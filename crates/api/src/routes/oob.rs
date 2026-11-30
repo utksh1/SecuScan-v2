@@ -421,8 +421,7 @@ async fn open_oob_finding(
         .await
         .map_err(|e| format!("load task: {e}"))?;
 
-    let payload: Value =
-        serde_json::from_str(&hit.payload_json).unwrap_or_else(|_| json!({}));
+    let payload: Value = serde_json::from_str(&hit.payload_json).unwrap_or_else(|_| json!({}));
     let hit_url = payload
         .get("url")
         .and_then(Value::as_str)
@@ -462,10 +461,16 @@ async fn open_oob_finding(
 
     let proof = format!(
         "source_ip: {}\nmethod: {}\nurl: {}\nuser_agent: {}\nbody: {}",
-        payload.get("source_ip").and_then(Value::as_str).unwrap_or(""),
+        payload
+            .get("source_ip")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
         payload.get("method").and_then(Value::as_str).unwrap_or(""),
         hit_url,
-        payload.get("user_agent").and_then(Value::as_str).unwrap_or(""),
+        payload
+            .get("user_agent")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
         payload
             .get("body")
             .and_then(Value::as_str)
@@ -502,15 +507,14 @@ async fn open_oob_finding(
 
     // Duplicate guard: the first correlated hit opens the finding; repeated
     // beacons just accumulate as hits (and would dedup to the same group).
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM findings WHERE task_id = ? AND title = ? LIMIT 1",
-    )
-    .bind(task_id)
-    .bind(&finding.title)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM findings WHERE task_id = ? AND title = ? LIMIT 1")
+            .bind(task_id)
+            .bind(&finding.title)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
     if existing.is_some() {
         return Ok(());
     }
@@ -576,7 +580,6 @@ async fn open_oob_finding(
     Ok(())
 }
 
-
 fn extract_marker(uri: &str, body: &[u8]) -> Option<String> {
     // Look for "ptt" followed by 12 hex chars in the URL or body.
     let re = regex::Regex::new(r"ptt[0-9a-f]{12}").ok()?;
@@ -626,17 +629,29 @@ mod tests {
             "/api/v1/oob/abc?m=ptt000000000000&t=cookies&d=x",
             &headers(&[("sec-fetch-dest", "script")])
         ));
-        assert!(!is_payload_fetch("POST", "/api/v1/oob/abc?t=keys", &headers(&[])));
+        assert!(!is_payload_fetch(
+            "POST",
+            "/api/v1/oob/abc?t=keys",
+            &headers(&[])
+        ));
     }
 
     #[test]
     fn payload_carries_config_flags_and_relative_beacons() {
-        let js = build_payload_json_test(r#"{"capture_cookies":true,"capture_html":false,"capture_keystrokes":true,"capture_screenshot":false}"#);
+        let js = build_payload_json_test(
+            r#"{"capture_cookies":true,"capture_html":false,"capture_keystrokes":true,"capture_screenshot":false}"#,
+        );
         assert!(js.contains("document.cookie"), "cookies capture present");
-        assert!(js.contains("outerHTML"), "html capture code present (guarded by CFG)");
+        assert!(
+            js.contains("outerHTML"),
+            "html capture code present (guarded by CFG)"
+        );
         assert!(js.contains("keydown"), "keystroke listener present");
         assert!(!js.contains("\"s\":true"), "screenshot disabled");
-        assert!(js.contains("location.pathname"), "beacons are relative (host-agnostic)");
+        assert!(
+            js.contains("location.pathname"),
+            "beacons are relative (host-agnostic)"
+        );
         assert!(js.contains("get('ping','1')"), "execution ping present");
     }
 
@@ -657,7 +672,10 @@ mod tests {
             extract_marker("/api/v1/oob/x?m=pttabcdef123456&d=1", b""),
             Some("pttabcdef123456".to_string())
         );
-        assert_eq!(extract_marker("/api/v1/oob/x", b"body ptt0123456789ab"), Some("ptt0123456789ab".to_string()));
+        assert_eq!(
+            extract_marker("/api/v1/oob/x", b"body ptt0123456789ab"),
+            Some("ptt0123456789ab".to_string())
+        );
         assert_eq!(extract_marker("/api/v1/oob/x", b"no marker here"), None);
     }
 }

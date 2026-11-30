@@ -219,12 +219,10 @@ pub async fn bump_worker_claims(db: &SqlitePool, id: &str, delta: i64) -> DbResu
 }
 
 pub async fn list_workers(db: &SqlitePool) -> DbResult<Vec<crate::models::WorkerRow>> {
-    sqlx::query_as::<_, crate::models::WorkerRow>(
-        "SELECT * FROM workers ORDER BY created_at ASC",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(Into::into)
+    sqlx::query_as::<_, crate::models::WorkerRow>("SELECT * FROM workers ORDER BY created_at ASC")
+        .fetch_all(db)
+        .await
+        .map_err(Into::into)
 }
 
 pub async fn prune_dead_workers(db: &SqlitePool, timeout_secs: i64) -> DbResult<u64> {

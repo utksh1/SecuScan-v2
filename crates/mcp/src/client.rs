@@ -157,7 +157,9 @@ impl SecuScanClient {
                                 "workspaces" => "/api/v1/workspaces",
                                 "reports" => "/api/v1/reports",
                                 _ => {
-                                    return Err(anyhow!("unknown resource collection: {collection}"))
+                                    return Err(anyhow!(
+                                        "unknown resource collection: {collection}"
+                                    ))
                                 }
                             };
                             let v = self.get(&format!("{base}/{id}")).await?;

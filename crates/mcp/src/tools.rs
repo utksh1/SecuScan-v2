@@ -144,8 +144,15 @@ fn tool(name: &str, description: &str, schema: Value) -> Value {
 /// same ones `list_tools` advertises — what the LLM sees is what is enforced.
 fn validate_args(name: &str, schema: &Value, args: &Value) -> Result<(), String> {
     let empty = serde_json::Map::new();
-    let props = schema.get("properties").and_then(Value::as_object).unwrap_or(&empty);
-    for req in schema.get("required").and_then(Value::as_array).unwrap_or(&vec![]) {
+    let props = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    for req in schema
+        .get("required")
+        .and_then(Value::as_array)
+        .unwrap_or(&vec![])
+    {
         let key = req.as_str().unwrap_or("");
         if args.get(key).is_none() {
             return Err(format!("{name}: missing required argument `{key}`"));
@@ -169,8 +176,13 @@ fn validate_args(name: &str, schema: &Value, args: &Value) -> Result<(), String>
             return Err(format!("{name}: argument `{key}` must be {ty}"));
         }
         if let Some(min) = spec.get("minLength").and_then(Value::as_u64) {
-            if v.as_str().map(|s| s.chars().count() < min as usize).unwrap_or(false) {
-                return Err(format!("{name}: argument `{key}` must be at least {min} characters"));
+            if v.as_str()
+                .map(|s| s.chars().count() < min as usize)
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "{name}: argument `{key}` must be at least {min} characters"
+                ));
             }
         }
     }
@@ -286,7 +298,10 @@ fn approved_scan_payload(args: &Value, plugin_id: &str, inputs: Value) -> Result
 async fn dispatch_call(client: &SecuScanClient, name: &str, args: Value) -> Result<String, String> {
     match name {
         "stop_task" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("missing id")?;
             let v = client
                 .post(&format!("/api/v1/tasks/{id}/cancel"), json!({}))
                 .await
@@ -294,7 +309,10 @@ async fn dispatch_call(client: &SecuScanClient, name: &str, args: Value) -> Resu
             Ok(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?)
         }
         "delete_task" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("missing id")?;
             let confirm = args
                 .get("confirm")
                 .and_then(|v| v.as_bool())
@@ -312,7 +330,10 @@ async fn dispatch_call(client: &SecuScanClient, name: &str, args: Value) -> Resu
             Ok(format!("task {id} deleted"))
         }
         "get_raw_output" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or("missing id")?;
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("missing id")?;
             let v = client
                 .get(&format!("/api/v1/tasks/{id}/output"))
                 .await
@@ -658,7 +679,12 @@ mod governance_tests {
         // minLength.
         assert!(validate_args("t", &schema, &json!({ "id": "x", "title": "ab" })).is_err());
         // Happy paths.
-        assert!(validate_args("t", &schema, &json!({ "id": "x", "limit": 5, "confirm": true, "title": "abc" })).is_ok());
+        assert!(validate_args(
+            "t",
+            &schema,
+            &json!({ "id": "x", "limit": 5, "confirm": true, "title": "abc" })
+        )
+        .is_ok());
         // Extra unknown args are tolerated (the API re-validates authoritatively).
         assert!(validate_args("t", &schema, &json!({ "id": "x", "extra": 1 })).is_ok());
     }
@@ -676,8 +702,16 @@ mod governance_tests {
         assert!(tools.len() >= 17, "tool catalogue size: {}", tools.len());
         for t in &tools {
             let ann = t.get("annotations").expect("annotations block");
-            assert!(ann.get("readOnlyHint").is_some(), "readOnlyHint on {}", t["name"]);
-            assert!(ann.get("destructiveHint").is_some(), "destructiveHint on {}", t["name"]);
+            assert!(
+                ann.get("readOnlyHint").is_some(),
+                "readOnlyHint on {}",
+                t["name"]
+            );
+            assert!(
+                ann.get("destructiveHint").is_some(),
+                "destructiveHint on {}",
+                t["name"]
+            );
         }
         // Launchers destructive; readers read-only.
         let by = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap().clone();

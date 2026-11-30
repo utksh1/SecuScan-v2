@@ -573,7 +573,7 @@ async fn retry(
         consent_granted: true, // consent was granted for the original task
         workspace_id: original.workspace_id.clone(), // keep the workspace
         auth_profile_id: original.auth_profile_id.clone(),
-            max_scan_time_minutes: None,
+        max_scan_time_minutes: None,
     };
     let (row, manifest, inputs) =
         validate_and_create_task(&state, &user, &req, None, original.schedule_id.as_deref())

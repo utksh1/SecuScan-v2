@@ -19,19 +19,19 @@ pub mod http_headers;
 pub mod http_recon;
 pub mod http_request_logger;
 pub mod js_analyzer;
+pub mod net_guard;
+pub mod network_scanner;
 pub mod param_finder;
 pub mod password_audit;
 pub mod people_hunter;
-pub mod net_guard;
-pub mod network_scanner;
 pub mod port_scanner;
 pub mod proto_auth;
 pub mod reverse_dns;
 pub mod subdomain_finder;
 pub mod tls_check;
 pub mod vhost_finder;
-pub mod wordpress_audit;
 pub mod website_scanner;
+pub mod wordpress_audit;
 pub mod xss_exploiter;
 
 pub use auth::{apply_auth, resolve_for_task, AuthMaterial};
@@ -246,6 +246,8 @@ mod oob_ctx_tests {
 
     #[test]
     fn no_public_url_means_no_callback() {
-        assert!(ctx(None, Some("pttabcdef123456")).callback_url("x").is_none());
+        assert!(ctx(None, Some("pttabcdef123456"))
+            .callback_url("x")
+            .is_none());
     }
 }

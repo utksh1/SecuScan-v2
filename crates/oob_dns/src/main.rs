@@ -57,9 +57,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let socket = Arc::new(UdpSocket::bind(addr).await?);
-    tracing::info!(
-        "DNS OOB receiver listening on UDP {addr} (domain: {domain}, A: {a_record})"
-    );
+    tracing::info!("DNS OOB receiver listening on UDP {addr} (domain: {domain}, A: {a_record})");
 
     let mut buf = vec![0u8; 512];
     loop {
@@ -77,7 +75,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let a_record = a_record.clone();
         let txt_record = txt_record.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_query(&socket, source, &packet, &pool, &domain, &a_record, &txt_record).await {
+            if let Err(e) = handle_query(
+                &socket,
+                source,
+                &packet,
+                &pool,
+                &domain,
+                &a_record,
+                &txt_record,
+            )
+            .await
+            {
                 tracing::debug!("DNS query from {source} handling error: {e}");
             }
         });
@@ -121,7 +129,8 @@ async fn handle_query(
             offset += 1;
             break;
         }
-        let label = String::from_utf8_lossy(&packet[offset + 1..offset + 1 + len as usize]).to_string();
+        let label =
+            String::from_utf8_lossy(&packet[offset + 1..offset + 1 + len as usize]).to_string();
         labels.push(label);
         offset += 1 + len as usize;
     }
@@ -189,20 +198,14 @@ async fn handle_query(
             "data": qname,
         });
         let payload_json = serde_json::to_string(&payload).unwrap_or_default();
-        if let Err(e) = secuscan_db::repo::oob::record_hit(
-            pool,
-            &handler.id,
-            task_id.as_deref(),
-            &payload_json,
-        )
-        .await
+        if let Err(e) =
+            secuscan_db::repo::oob::record_hit(pool, &handler.id, task_id.as_deref(), &payload_json)
+                .await
         {
             tracing::warn!("DNS hit recording failed: {e}");
         }
 
-        tracing::info!(
-            "DNS hit: {qtype_name} {qname} from {source} → task {task_id:?}"
-        );
+        tracing::info!("DNS hit: {qtype_name} {qname} from {source} → task {task_id:?}");
     }
 
     // Build and send a DNS response.

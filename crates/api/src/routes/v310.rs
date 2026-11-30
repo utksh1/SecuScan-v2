@@ -432,7 +432,6 @@ async fn attach_vpn_to_workspace(
     Ok(StatusCode::NO_CONTENT)
 }
 
-
 async fn list_workers(
     State(state): State<SharedState>,
     user: CurrentUser,

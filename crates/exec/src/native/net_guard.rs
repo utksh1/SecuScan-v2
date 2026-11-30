@@ -138,7 +138,10 @@ mod tests {
     #[tokio::test]
     async fn ip_literal_targets_bypass_dns() {
         let t = check_target_scope("10.0.0.5").await.unwrap();
-        assert_eq!(t.pinned, vec!["10.0.0.5".parse::<std::net::IpAddr>().unwrap()]);
+        assert_eq!(
+            t.pinned,
+            vec!["10.0.0.5".parse::<std::net::IpAddr>().unwrap()]
+        );
         // Metadata literal: always refused.
         assert!(check_target_scope("169.254.169.254").await.is_err());
         // Loopback literal: fine (self-scanning is the product).

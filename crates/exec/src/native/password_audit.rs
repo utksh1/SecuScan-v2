@@ -53,7 +53,8 @@ impl NativeScanner for PasswordAuditScanner {
         let mode = get_str_or(inputs, "mode", "dictionary");
         let delay_ms = get_i64_or(inputs, "delay_ms", 0).clamp(0, 600_000) as u64;
         let lockout_pause_ms = get_i64_or(inputs, "lockout_pause_ms", 0).clamp(0, 600_000) as u64;
-        let attempts_per_period = get_i64_or(inputs, "attempts_per_period", 0).clamp(0, 50_000) as usize;
+        let attempts_per_period =
+            get_i64_or(inputs, "attempts_per_period", 0).clamp(0, 50_000) as usize;
 
         let client = build_client(false, timeout)?;
 
@@ -635,7 +636,18 @@ mod protocol_tests {
     #[test]
     fn protocol_ports_cover_supported_set() {
         let supported: Vec<&str> = PROTOCOL_PORTS.iter().map(|(p, _)| *p).collect();
-        for proto in ["redis", "ftp", "telnet", "mysql", "postgresql", "mqtt", "docker", "winrm", "stomp", "http-basic"] {
+        for proto in [
+            "redis",
+            "ftp",
+            "telnet",
+            "mysql",
+            "postgresql",
+            "mqtt",
+            "docker",
+            "winrm",
+            "stomp",
+            "http-basic",
+        ] {
             assert!(supported.contains(&proto), "{proto} in port map");
         }
     }
