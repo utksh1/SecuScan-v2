@@ -1301,6 +1301,68 @@ async fn last_admin_cannot_be_demoted() {
     assert_eq!(resp.status(), 409);
 }
 
+/// Regression: the per-user dashboard SQL had unbalanced parentheses, so
+/// every non-admin call returned 500 (only admin was ever exercised).
+#[tokio::test]
+async fn dashboard_summary_works_for_non_admin() {
+    let s = spawn_app().await;
+    let (c, admin_token) = login(&s).await;
+
+    let resp = c
+        .post(format!("{}/admin/users", s.base))
+        .bearer_auth(&admin_token)
+        .json(&serde_json::json!({
+            "email": "dash-scanner@test.local", "name": "Scanner",
+            "password": "scanner-pass-123", "role": "scanner"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({
+            "email": "dash-scanner@test.local", "password": "scanner-pass-123"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    // One finished task of the scanner's own, so the counters have data.
+    let task: serde_json::Value = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task_id = task["id"].as_str().expect("task created").to_string();
+    wait_terminal(&c, &s.base, &token, &task_id).await;
+
+    for query in ["", "?workspace_id=none"] {
+        let resp = c
+            .get(format!("{}/dashboard/summary{query}", s.base))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "dashboard{query} as scanner");
+        let d: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(d["tasks"]["total"], 1, "dashboard{query}: {d}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Workspaces + first-class targets (cycle 7 feature work).
 // ---------------------------------------------------------------------------
