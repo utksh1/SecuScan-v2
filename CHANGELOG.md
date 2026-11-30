@@ -3,6 +3,39 @@
 All notable changes to SecuScan v2. This project follows semantic versioning from its
 first tagged release.
 
+## Unreleased -- Remediation phase 0: CI green, broken dashboard, NAT64 guard
+
+From the full-repository audit. No new features. (Version number left for
+the maintainer: `Cargo.toml` says 4.11.0 while this file already has 4.16.0
+and 4.17.0 entries.)
+
+### Fixes
+- **Dashboard 500 for every non-admin user.** The per-user visibility SQL
+  had unbalanced parentheses, so `/dashboard/summary` always failed for
+  scanner/viewer roles (only the admin path was ever tested).
+- **NAT64 addresses bypassed the connect-time guard.** `net_scope` matched
+  the wrong bytes for `64:ff9b::/96`, so `64:ff9b::a9fe:a9fe`
+  (169.254.169.254 via NAT64) was classified as a global address. The 4.8.0
+  notes claimed this form was covered; it now is.
+- **VPN liveness on macOS.** `pid_alive` probed `/proc` (Linux-only), so
+  every connected tunnel looked dead after a restart on macOS. Now uses
+  `kill(pid, 0)`.
+
+### Hygiene
+- `cargo fmt` applied workspace-wide and all `clippy -D warnings` errors
+  fixed (CI's format and lint jobs were red on `main`).
+- Removed leftover `DEBUG` `eprintln!` output on startup and in the
+  diff-notification engine; removed dead code and unused dependencies;
+  deleted the `dns_debug` example; stopped tracking `tsconfig.tsbuildinfo`.
+- Toolchain pinned via `rust-toolchain.toml` (1.100.1); MSRV declared as
+  1.89 (the floor imposed by the locked dependency graph).
+
+### Tests
+- Fixed a flaky port-scanner assertion (api_test + exec): the "closed" port
+  was `port+1`, which parallel tests' ephemeral listeners could occupy.
+- api_test +1 (dashboard as a scanner user), api unit +1 (pid liveness
+  after child exit), core net_scope matrix +4 NAT64 cases.
+
 ## 4.11.0 -- Distributed execution: worker binary, atomic claims, remote CLI
 
 The core of Sprint 4 (issue #34): scans can now execute out-of-process.
