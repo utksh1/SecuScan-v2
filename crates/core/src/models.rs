@@ -377,7 +377,7 @@ pub fn compute_next_named_anchor(
     tz: &str,
     after_iso: &str,
 ) -> Option<String> {
-    use chrono::{Duration, TimeZone, Utc};
+    use chrono::{Days, Duration, Timelike, Utc};
 
     let (hh, mm) = {
         let mut it = anchor_time.split(':');
@@ -391,74 +391,66 @@ pub fn compute_next_named_anchor(
     let tz_parsed: chrono_tz::Tz = tz.parse().ok()?;
     let after = chrono::DateTime::parse_from_rfc3339(after_iso).ok()?;
     let after_local = after.with_timezone(&tz_parsed);
-
-    // First candidate: today at anchor time (local).
-    let cand_date = after_local.date_naive();
-    let mut candidate_local = tz_parsed
-        .from_local_datetime(&cand_date.and_hms_opt(hh, mm, 0).expect("valid hms"))
-        .latest()?;
-
-    let step_months = match frequency {
-        "hourly" => {
-            // anchor_time minute-of-hour; candidate may be within the hour.
-            let next = if candidate_local > after_local {
-                candidate_local
-            } else {
-                candidate_local + Duration::hours(1)
-            };
-            return Some(
-                next.with_timezone(&Utc)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            );
-        }
-        "daily" => 0,
-        "weekly" => 0,
-        "monthly" => 1,
-        "quarterly" => 3,
-        _ => return None,
+    let to_utc = |t: chrono::DateTime<chrono_tz::Tz>| {
+        t.with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     };
 
-    if frequency == "daily" {
-        if candidate_local <= after_local {
-            candidate_local += Duration::days(1);
+    if frequency == "hourly" {
+        // Every hour at local minute `mm` (the anchor's hour is ignored).
+        // Start from this hour's :mm and step whole hours until strictly
+        // after `after` - the old code stepped once from "today HH:MM", so
+        // far past the anchor it returned a time in the past and the
+        // schedule fired on every tick. Absolute 1h steps keep the local
+        // minute, including in half-hour-offset zones (Asia/Kolkata).
+        let base = after_local.with_second(0)?.with_nanosecond(0)?;
+        let mut candidate = base + Duration::minutes(i64::from(mm) - i64::from(base.minute()));
+        while candidate <= after_local {
+            candidate += Duration::hours(1);
         }
-        return Some(
-            candidate_local
-                .with_timezone(&Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        );
+        return Some(to_utc(candidate));
     }
 
-    // weekly / monthly / quarterly: iterate candidates until strictly after.
-    let mut guard = 0;
-    while candidate_local <= after_local {
-        guard += 1;
-        if guard > 48 {
-            return None;
+    // Wall-clock occurrence of the anchor on `date` in the schedule's zone.
+    // Stepping by dates (not +24h) keeps "08:00 local" at 08:00 across DST.
+    let at = |date: chrono::NaiveDate| resolve_local(&tz_parsed, date.and_hms_opt(hh, mm, 0)?);
+    let mut date = after_local.date_naive();
+    // Bounded search; every arm reaches a future candidate well within it.
+    for _ in 0..64 {
+        let candidate = at(date)?;
+        if candidate > after_local {
+            return Some(to_utc(candidate));
         }
-        let months = if frequency == "weekly" {
-            0
-        } else {
-            step_months
+        date = match frequency {
+            // `once` resolves like daily; the scheduler disables the
+            // schedule after its single run.
+            "daily" | "once" => date.checked_add_days(Days::new(1))?,
+            "weekly" => date.checked_add_days(Days::new(7))?,
+            // Same day-of-month, clamped to the month's last day.
+            "monthly" => next_month_clamped(date),
+            "quarterly" => next_month_clamped(next_month_clamped(next_month_clamped(date))),
+            _ => return None,
         };
-        if frequency == "weekly" {
-            candidate_local += Duration::days(7);
-        } else {
-            // Same day-of-month, clamped to month end.
-            let mut month = candidate_local.date_naive();
-            for _ in 0..months {
-                month = next_month_clamped(month);
-            }
-            candidate_local = tz_parsed
-                .from_local_datetime(&month.and_hms_opt(hh, mm, 0).expect("valid hms"))
-                .latest()?;
-        }
     }
-    Some(
-        candidate_local
-            .with_timezone(&Utc)
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )
+    None
+}
+
+/// Resolve a local wall-clock time in `tz`. Inside a spring-forward gap the
+/// time does not exist: use the same wall-clock reading one hour later (the
+/// first valid instant after the gap) rather than giving up. In a
+/// fall-back overlap, keep the later instant (previous behaviour).
+fn resolve_local(
+    tz: &chrono_tz::Tz,
+    naive: chrono::NaiveDateTime,
+) -> Option<chrono::DateTime<chrono_tz::Tz>> {
+    use chrono::{LocalResult, TimeZone};
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(t) => Some(t),
+        LocalResult::Ambiguous(_, later) => Some(later),
+        LocalResult::None => tz
+            .from_local_datetime(&(naive + chrono::Duration::hours(1)))
+            .earliest(),
+    }
 }
 
 /// Next month's same day, clamped to the month's last day (Jan 31 -> Feb 28).
@@ -557,6 +549,69 @@ mod tests {
         )
         .unwrap();
         assert!(next.starts_with("2026-11-09T07:00:00"), "{next}");
+    }
+
+    #[test]
+    fn once_resolves_to_next_occurrence() {
+        // `once` is accepted by the API but used to hit `_ => None`, so a
+        // one-off schedule could never be created.
+        let next =
+            compute_next_named_anchor("once", "09:00", "UTC", "2026-11-08T10:00:00.000Z").unwrap();
+        assert!(next.starts_with("2026-11-09T09:00:00"), "{next}");
+    }
+
+    #[test]
+    fn hourly_is_strictly_in_the_future_even_far_past_the_anchor() {
+        // Anchor :15; 10:20Z is ten hours past "today 00:15". The old code
+        // returned 01:15Z (in the past), so the schedule ran every tick.
+        let next = compute_next_named_anchor("hourly", "00:15", "UTC", "2026-11-08T10:20:00.000Z")
+            .unwrap();
+        assert!(next.starts_with("2026-11-08T11:15:00"), "{next}");
+        let next = compute_next_named_anchor("hourly", "07:15", "UTC", "2026-11-08T10:05:00.000Z")
+            .unwrap();
+        assert!(next.starts_with("2026-11-08T10:15:00"), "{next}");
+    }
+
+    #[test]
+    fn hourly_keeps_local_minute_in_half_hour_offset_zones() {
+        // Asia/Kolkata is UTC+5:30: local :15 is :45 UTC.
+        let next = compute_next_named_anchor(
+            "hourly",
+            "00:15",
+            "Asia/Kolkata",
+            "2026-11-08T10:20:00.000Z",
+        )
+        .unwrap();
+        assert!(next.starts_with("2026-11-08T10:45:00"), "{next}");
+    }
+
+    #[test]
+    fn daily_keeps_wall_clock_across_dst() {
+        // Berlin springs forward on 2026-03-29. 08:00 local is 07:00Z the
+        // day before and 06:00Z after; a +24h step drifted to 09:00 local.
+        let next = compute_next_named_anchor(
+            "daily",
+            "08:00",
+            "Europe/Berlin",
+            "2026-03-28T09:00:00.000Z",
+        )
+        .unwrap();
+        assert!(next.starts_with("2026-03-29T06:00:00"), "{next}");
+    }
+
+    #[test]
+    fn anchor_inside_dst_gap_is_not_none() {
+        // 02:30 does not exist in Berlin on 2026-03-29 (02:00 -> 03:00).
+        // `.latest()?` returned None. Run at the first valid instant after
+        // the gap instead: 03:30 CEST = 01:30Z.
+        let next = compute_next_named_anchor(
+            "daily",
+            "02:30",
+            "Europe/Berlin",
+            "2026-03-29T00:00:00.000Z",
+        )
+        .unwrap();
+        assert!(next.starts_with("2026-03-29T01:30:00"), "{next}");
     }
 
     #[test]

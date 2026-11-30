@@ -5096,6 +5096,47 @@ async fn schedules_support_named_frequencies() {
         "next anchor is the next 23:59Z occurrence: {next}"
     );
 
+    // Regression: `once` was whitelisted by the API but the anchor function
+    // returned None for it, so creation always failed. It now runs once
+    // and the scheduler disables it afterwards.
+    let resp = c
+        .post(format!("{}/schedules", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "name": "one-off",
+            "plugin_id": "port-scanner",
+            "inputs": { "target": "127.0.0.1:1" },
+            "interval_seconds": 3600,
+            "frequency": "once",
+            "anchor_time": "23:59",
+            "tz": "UTC",
+            "consent_granted": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201, "once schedules can be created");
+    let once: serde_json::Value = resp.json().await.unwrap();
+    let once_id = once["id"].as_str().unwrap().to_string();
+    backdate_schedule(&s, &once_id).await;
+    let outcomes = secuscan_api::scheduler::run_due(&s.state).await;
+    assert!(outcomes.iter().any(
+        |o| matches!(o, secuscan_api::scheduler::DueOutcome::Launched(id, _) if *id == once_id)
+    ));
+    let after: serde_json::Value = c
+        .get(format!("{}/schedules/{}", s.base, once_id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        after["enabled"], false,
+        "once schedule disabled after its run"
+    );
+
     // Invalid frequency rejected.
     let resp = c
         .post(format!("{}/schedules", s.base))
