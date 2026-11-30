@@ -204,3 +204,108 @@ describe('FindingsPage — filter → API contract', () => {
     expect(audit.textContent).toContain('auto-suppress')
   })
 })
+
+// Regressions for the keyset pagination / refetch / search behaviour.
+describe('FindingsPage — pagination, refetch and search', () => {
+  const mk = (id: string, title: string, analyst_status = 'new') => ({
+    ...FINDINGS.items[0],
+    id,
+    title,
+    analyst_status,
+  })
+  let status: Record<string, string>
+  let findingsCalls: string[]
+
+  beforeEach(() => {
+    status = { a1: 'new' }
+    findingsCalls = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        if (url.includes('/auth/refresh')) {
+          return json({
+            access_token: 't',
+            user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'scanner', created_at: '' },
+          })
+        }
+        if (url.includes('/workspaces')) {
+          return json({
+            items: [],
+            personal: { id: null, name: 'Personal', tasks_total: 0, tasks_active: 0 },
+          })
+        }
+        if (url.includes('/triage') && init?.method === 'PATCH') {
+          const id = url.split('/findings/')[1].split('/')[0]
+          status[id] = JSON.parse(String(init.body)).analyst_status
+          return json({ ok: true })
+        }
+        if (url.includes('/findings?')) {
+          findingsCalls.push(url)
+          const cursor = new URL(url, 'http://x').searchParams.get('cursor')
+          return cursor === 'c1'
+            ? json({ items: [mk('b1', 'Page two finding')], total: 2, next_cursor: null })
+            : json({
+                items: [mk('a1', 'Page one finding', status.a1)],
+                total: 2,
+                next_cursor: 'c1',
+              })
+        }
+        return json({})
+      }),
+    )
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('fetches the next page only when asked (no auto-pagination loop)', async () => {
+    renderPage(['/findings'])
+    await screen.findByText('Page one finding')
+    // The old effect fed next_cursor back into the query key, so it kept
+    // fetching pages on its own (and looped back to page 1 at the end).
+    await new Promise((r) => setTimeout(r, 150))
+    expect(findingsCalls).toHaveLength(1)
+    expect(screen.queryByText('Page two finding')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Load more/i }))
+    await screen.findByText('Page two finding')
+    expect(screen.getByText('Page one finding')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(findingsCalls).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /Load more/i })).not.toBeInTheDocument()
+  })
+
+  it('shows the refetched triage status after a change', async () => {
+    renderPage(['/findings'])
+    await screen.findByText('Page one finding')
+    const select = screen.getAllByLabelText('Triage')[0] as HTMLSelectElement
+    fireEvent.change(select, { target: { value: 'confirmed' } })
+    // Rows used to be merged with id-dedupe, so a refetch never replaced
+    // the stale row and the select snapped back to "new".
+    await waitFor(() =>
+      expect((screen.getAllByLabelText('Triage')[0] as HTMLSelectElement).value).toBe(
+        'confirmed',
+      ),
+    )
+  })
+
+  it('keeps the search box mounted and focused while typing', async () => {
+    renderPage(['/findings'])
+    await screen.findByText('Page one finding')
+    const input = screen.getByPlaceholderText(/Search title or description/i) as HTMLInputElement
+    input.focus()
+    for (const ch of ['a', 'b', 'c']) {
+      fireEvent.change(screen.getByPlaceholderText(/Search title or description/i), {
+        target: { value: (input.value || '') + ch },
+      })
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    const after = screen.getByPlaceholderText(/Search title or description/i) as HTMLInputElement
+    expect(after).toBe(input)
+    expect(after.value).toBe('abc')
+  })
+})
