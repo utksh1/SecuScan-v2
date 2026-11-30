@@ -20,20 +20,26 @@ services:
       - secuscan-data:/app/data
     restart: unless-stopped
 
-volumes:
-  secuscan-data:
-
+  # Optional DNS OOB receiver for blind-vulnerability callbacks. Opt-in:
+  #   docker compose --profile oob-dns -f docker/docker-compose.yml up
+  # It answers public DNS queries and shares the SQLite volume with the API.
+  # Point an NS record for SECUSCAN_OOB_DNS_DOMAIN at this host first.
   oob-dns:
-    image: secuscan-server:latest
-    entrypoint: ["/usr/local/bin/secuscan-oob-dns"]
+    image: secuscan-v2:latest
+    profiles: ["oob-dns"]
+    entrypoint: ["/usr/bin/tini", "--", "./secuscan-oob-dns"]
     environment:
-      - SECUSCAN_DB_URL=sqlite:///data/secuscan.db?mode=rwc
-      - SECUSCAN_OOB_DNS_PORT=5353
-      - SECUSCAN_OOB_DNS_DOMAIN=oob.example.com
-      - SECUSCAN_OOB_DNS_A_RECORD=${SECUSCAN_PUBLIC_IP:-127.0.0.1}
+      SECUSCAN_DB_URL: sqlite:///app/data/secuscan.db?mode=rwc
+      SECUSCAN_OOB_DNS_PORT: "5353"
+      SECUSCAN_OOB_DNS_DOMAIN: ${SECUSCAN_OOB_DNS_DOMAIN:-oob.example.com}
+      SECUSCAN_OOB_DNS_A_RECORD: ${SECUSCAN_PUBLIC_IP:-127.0.0.1}
     ports:
       - "5353:5353/udp"
     volumes:
-      - secuscan-data:/data
+      - secuscan-data:/app/data
     depends_on:
       - secuscan
+    restart: unless-stopped
+
+volumes:
+  secuscan-data:

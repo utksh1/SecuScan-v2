@@ -122,6 +122,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build image
         run: docker build -f docker/Dockerfile -t secuscan-v2:ci .
+      - name: Compose file is valid and declares both services
+        run: |
+          set -euo pipefail
+          # The negative check below passes for ANY failure, including a
+          # structurally broken file - so validate the happy path explicitly.
+          SECUSCAN_JWT_SECRET="$(openssl rand -hex 32)" \
+            docker compose -f docker/docker-compose.yml --profile oob-dns config --services \
+            | sort > /tmp/secuscan-services.txt
+          cat /tmp/secuscan-services.txt
+          grep -qx 'secuscan' /tmp/secuscan-services.txt
+          grep -qx 'oob-dns' /tmp/secuscan-services.txt
+          docker run --rm --entrypoint ls secuscan-v2:ci /app/secuscan-oob-dns
       - name: Reject missing and weak JWT secrets
         run: |
           set -euo pipefail
