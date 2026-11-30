@@ -206,12 +206,12 @@ pub async fn dashboard_summary(
         SELECT 1 FROM workspaces w WHERE w.id = workspace_id
         AND (w.access_mode = 'shared' OR w.created_by = ?1 OR EXISTS (
             SELECT 1 FROM workspace_members wm
-            WHERE wm.workspace_id = w.id AND wm.user_id = ?1)))";
+            WHERE wm.workspace_id = w.id AND wm.user_id = ?1))))";
     let vis_findings = " AND (t.workspace_id IS NULL OR EXISTS (
         SELECT 1 FROM workspaces w WHERE w.id = t.workspace_id
         AND (w.access_mode = 'shared' OR w.created_by = ?1 OR EXISTS (
             SELECT 1 FROM workspace_members wm
-            WHERE wm.workspace_id = w.id AND wm.user_id = ?1)))";
+            WHERE wm.workspace_id = w.id AND wm.user_id = ?1))))";
 
     // --- task-table counters (workspace column is unaliased) -------------
     let status_sql = match user_id {
