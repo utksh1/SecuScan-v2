@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "4.8.0"
+version = "4.8.1"
 edition = "2021"
 # Minimum supported Rust: the highest rust-version declared by any locked
 # dependency (uuid 1.28). Re-check after `cargo update`.
