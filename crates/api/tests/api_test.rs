@@ -4223,7 +4223,7 @@ async fn findings_triage_surface_end_to_end() {
         .await
         .unwrap();
     let task: serde_json::Value = resp.json().await.unwrap();
-    let done = wait_task_terminal(&s, task["id"].as_str().unwrap()).await;
+    let _done = wait_task_terminal(&s, task["id"].as_str().unwrap()).await;
     let task_id = task["id"].as_str().unwrap().to_string();
     let findings: serde_json::Value = c
         .get(format!("{}/findings?task_id={}", s.base, task_id))
@@ -4494,12 +4494,12 @@ async fn report_callback_delivers_signed_payload_on_finish() {
         let ipad: Vec<u8> = key
             .iter()
             .map(|b| b ^ 0x36)
-            .chain(std::iter::repeat(0x36).take(64 - key.len()))
+            .chain(std::iter::repeat_n(0x36, 64 - key.len()))
             .collect();
         let opad: Vec<u8> = key
             .iter()
             .map(|b| b ^ 0x5c)
-            .chain(std::iter::repeat(0x5c).take(64 - key.len()))
+            .chain(std::iter::repeat_n(0x5c, 64 - key.len()))
             .collect();
         let mut inner = Sha256::new();
         inner.update(&ipad);

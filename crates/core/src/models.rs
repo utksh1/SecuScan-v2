@@ -369,11 +369,6 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Shift an RFC 3339 timestamp by `secs` seconds, preserving the canonical
-/// format (UTC, millisecond precision) so lexical comparison stays valid.
-/// An unparseable input falls back to "now + secs" — every timestamp in the
-/// system is written by `now_iso`, so this only guards against corruption.
-
 /// Named schedule frequencies (issue #25): compute the next run anchor for a
 /// named frequency + 'HH:MM' wall-clock anchor in an IANA timezone, strictly
 /// after `after_iso`. Monthly/quarterly clamp to the month's last day

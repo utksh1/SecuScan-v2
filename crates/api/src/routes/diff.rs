@@ -38,7 +38,7 @@ fn fingerprint(f: &FindingRow) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffStatus {
+pub(crate) enum DiffStatus {
     New,
     Fixed,
     Regressed,
