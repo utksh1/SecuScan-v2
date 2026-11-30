@@ -67,7 +67,7 @@ flowchart LR
 ### From source
 
 ```bash
-# backend (Rust 1.75+)
+# backend (Rust 1.89+; the pinned toolchain is in rust-toolchain.toml)
 cargo build --workspace
 SECUSCAN_ENV=development SECUSCAN_ADDR=127.0.0.1:8080 \
   ./target/debug/secuscan-server   # local-only dev; ephemeral JWT key

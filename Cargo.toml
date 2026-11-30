@@ -12,6 +12,9 @@ members = [
 [workspace.package]
 version = "4.8.0"
 edition = "2021"
+# Minimum supported Rust: the highest rust-version declared by any locked
+# dependency (uuid 1.28). Re-check after `cargo update`.
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/utksh1/SecuScan-v2"
 authors = ["SecuScan Contributors"]

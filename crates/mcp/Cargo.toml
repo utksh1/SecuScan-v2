@@ -3,6 +3,7 @@ name = "secuscan-mcp"
 description = "SecuScan v2 Model Context Protocol server — lets AI agents drive scans"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
