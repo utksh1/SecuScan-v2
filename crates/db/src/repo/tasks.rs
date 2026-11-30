@@ -305,6 +305,95 @@ pub async fn release_stale_claims(
     Ok(rows)
 }
 
+/// Worker: move a task it holds from queued to running. Returns false when
+/// the claim was released/reassigned or the task was cancelled meanwhile -
+/// the caller must then NOT execute it (otherwise a reclaimed task runs on
+/// two workers at once).
+pub async fn mark_running_claimed(pool: &SqlitePool, id: &str, worker_id: &str) -> DbResult<bool> {
+    let res = sqlx::query(
+        "UPDATE tasks SET status = 'running', started_at = ?1 \
+         WHERE id = ?2 AND claimed_by = ?3 AND status = 'queued'",
+    )
+    .bind(now())
+    .bind(id)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Worker: write the terminal state of a task it holds. A task cancelled
+/// through the API meanwhile is still finalized by its holder (so partial
+/// output lands) but stays `cancelled`. Returns false when the caller no
+/// longer holds the claim.
+pub async fn finish_claimed(
+    pool: &SqlitePool,
+    id: &str,
+    worker_id: &str,
+    f: FinishTask<'_>,
+) -> DbResult<bool> {
+    let res = sqlx::query(
+        "UPDATE tasks SET \
+           status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE ?1 END, \
+           exit_code = ?2, error = ?3, stats_json = ?4, output = ?5, \
+           output_truncated = ?6, finished_at = ?7, status_detail = ?8 \
+         WHERE id = ?9 AND claimed_by = ?10 AND status IN ('running', 'cancelled')",
+    )
+    .bind(f.status.label())
+    .bind(f.exit_code)
+    .bind(f.error)
+    .bind(f.stats_json)
+    .bind(f.output)
+    .bind(f.output_truncated)
+    .bind(now())
+    .bind(f.status_detail)
+    .bind(id)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Cancel a task that is not executing in this process (queued, or held by
+/// an external worker, which observes the status change and stops).
+/// Returns false when the task is already terminal.
+pub async fn cancel_in_db(pool: &SqlitePool, id: &str) -> DbResult<bool> {
+    let res = sqlx::query(
+        "UPDATE tasks SET status = 'cancelled', status_detail = 'cancelled', finished_at = ?1 \
+         WHERE id = ?2 AND status IN ('queued', 'running')",
+    )
+    .bind(now())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+/// Workers-mode counterpart of [`fail_orphans`]: queued tasks are waiting
+/// for workers and tasks running on live workers are healthy - keep both.
+/// Fail only `running` tasks with no live holder (heartbeat older than
+/// `heartbeat_timeout_secs`, or no holder at all). Safe to call
+/// periodically.
+pub async fn fail_orphans_workers_mode(
+    pool: &SqlitePool,
+    reason: &str,
+    heartbeat_timeout_secs: i64,
+) -> DbResult<u64> {
+    let cutoff = (chrono::Utc::now() - chrono::Duration::seconds(heartbeat_timeout_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let res = sqlx::query(
+        "UPDATE tasks SET status = 'failed', error = ?1, finished_at = ?2 \
+         WHERE status = 'running' AND (claimed_by IS NULL OR claimed_by NOT IN \
+           (SELECT id FROM workers WHERE last_heartbeat >= ?3))",
+    )
+    .bind(reason)
+    .bind(now())
+    .bind(&cutoff)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn fail_orphans(pool: &SqlitePool, reason: &str) -> DbResult<u64> {
     let res = sqlx::query(
         "UPDATE tasks SET status = 'failed', error = ?1, finished_at = ?2 \

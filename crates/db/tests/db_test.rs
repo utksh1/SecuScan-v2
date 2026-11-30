@@ -481,3 +481,144 @@ async fn worker_claims_are_atomic_and_stale_claims_release(pool: sqlx::SqlitePoo
     let requeued = repo::tasks::get(&pool, &t3.id).await.unwrap();
     assert!(requeued.claimed_by.is_none(), "claim cleared");
 }
+
+/// Workers-mode lifecycle regressions: start/finish must be conditional on
+/// the caller still holding the claim (a reclaimed task ran twice); an API
+/// restart must not fail tasks that are queued for, or running on, live
+/// workers (fail_orphans failed ALL of them); and cancellation must work
+/// for tasks not executing in the API process.
+#[sqlx::test]
+async fn worker_lifecycle_is_claim_conditional_and_restart_safe(pool: sqlx::SqlitePool) {
+    use secuscan_core::models::TaskStatus;
+    use secuscan_db::repo;
+    let user = repo::users::create(&pool, "fleet2@test.local", "Fleet", "h", "scanner")
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for target in ["127.0.0.1:1", "127.0.0.1:2", "127.0.0.1:3"] {
+        let t = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "port-scanner",
+                plugin_name: "Port Scanner",
+                target: Some(target),
+                inputs_json: "{}",
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        ids.push(t.id);
+    }
+    let finish = |status| repo::tasks::FinishTask {
+        status,
+        exit_code: None,
+        error: None,
+        stats_json: "{}",
+        output: "",
+        output_truncated: false,
+        status_detail: None,
+    };
+
+    // Live worker A holds task 1 and starts it; a non-holder cannot.
+    repo::misc::register_worker(&pool, "worker-a", "a", "[]", 2)
+        .await
+        .unwrap();
+    let a = repo::tasks::claim_next(&pool, "worker-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!repo::tasks::mark_running_claimed(&pool, &a.id, "worker-b")
+        .await
+        .unwrap());
+    assert!(repo::tasks::mark_running_claimed(&pool, &a.id, "worker-a")
+        .await
+        .unwrap());
+    assert!(
+        !repo::tasks::mark_running_claimed(&pool, &a.id, "worker-a")
+            .await
+            .unwrap(),
+        "a task can only be started once"
+    );
+
+    // Dead worker Z holds task 2 and was running it.
+    repo::misc::register_worker(&pool, "worker-z", "z", "[]", 2)
+        .await
+        .unwrap();
+    let z = repo::tasks::claim_next(&pool, "worker-z")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(repo::tasks::mark_running_claimed(&pool, &z.id, "worker-z")
+        .await
+        .unwrap());
+    sqlx::query(
+        "UPDATE workers SET last_heartbeat = '2020-01-01T00:00:00.000Z' WHERE id = 'worker-z'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let queued_id = ids
+        .iter()
+        .find(|id| **id != a.id && **id != z.id)
+        .unwrap()
+        .clone();
+
+    // API restart in workers mode: only the dead worker's task fails.
+    let failed = repo::tasks::fail_orphans_workers_mode(&pool, "worker died", 120)
+        .await
+        .unwrap();
+    assert_eq!(failed, 1);
+    let status = |id: String| {
+        let pool = pool.clone();
+        async move { repo::tasks::get(&pool, &id).await.unwrap().status }
+    };
+    assert_eq!(
+        status(a.id.clone()).await,
+        "running",
+        "live worker's task kept"
+    );
+    assert_eq!(
+        status(z.id.clone()).await,
+        "failed",
+        "dead worker's task failed"
+    );
+    assert_eq!(
+        status(queued_id.clone()).await,
+        "queued",
+        "queued task kept for workers"
+    );
+
+    // DB-level cancel of a queued task: it can no longer be claimed.
+    assert!(repo::tasks::cancel_in_db(&pool, &queued_id).await.unwrap());
+    assert!(
+        !repo::tasks::cancel_in_db(&pool, &queued_id).await.unwrap(),
+        "terminal"
+    );
+    assert!(repo::tasks::claim_next(&pool, "worker-a")
+        .await
+        .unwrap()
+        .is_none());
+
+    // API cancels the running task 1: the holder still finalizes it (so
+    // partial findings land) but cannot un-cancel it; others cannot write.
+    assert!(repo::tasks::cancel_in_db(&pool, &a.id).await.unwrap());
+    assert!(
+        !repo::tasks::finish_claimed(&pool, &a.id, "worker-b", finish(TaskStatus::Completed))
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo::tasks::finish_claimed(&pool, &a.id, "worker-a", finish(TaskStatus::Completed))
+            .await
+            .unwrap()
+    );
+    assert_eq!(status(a.id.clone()).await, "cancelled", "cancel is sticky");
+}

@@ -14,6 +14,12 @@ struct TestServer {
 }
 
 async fn spawn_app() -> TestServer {
+    spawn_app_mode("local").await
+}
+
+/// `exec_mode` = "local" (API executes tasks) or "workers" (tasks wait for
+/// external secuscan-worker processes).
+async fn spawn_app_mode(exec_mode: &str) -> TestServer {
     secuscan_exec::init_tls();
     // Max-Parity Sprint 1.1 — exercise the encryption-at-rest path in every
     // E2E test (auth-profile configs are stored as `enc:v1:` ciphertext and
@@ -241,7 +247,7 @@ max_per_hour = 0
         ai_base_url: None,
         ai_api_key: None,
         enc_key: None,
-        exec_mode: "local".to_string(),
+        exec_mode: exec_mode.to_string(),
         preflight_reachability: false,
         // Max-Parity Sprint 1.2 — arm OOB so scanner-generated callback URLs
         // point at a reachable (if fictional) host; the receiver-level test
@@ -1504,6 +1510,50 @@ async fn report_callback_secret_is_never_returned_or_stored_in_plaintext() {
         .await
         .unwrap();
     assert!(!raw.contains(secret), "secret stored in plaintext: {raw}");
+}
+
+/// Regression: in workers mode the API never holds a task in its in-memory
+/// running map, so POST /tasks/:id/cancel always answered cancelled=false
+/// and worker tasks could not be cancelled at all.
+#[tokio::test]
+async fn tasks_queued_for_workers_can_be_cancelled() {
+    let s = spawn_app_mode("workers").await;
+    let (c, token) = login(&s).await;
+    let task: serde_json::Value = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+
+    let resp: serde_json::Value = c
+        .post(format!("{}/tasks/{id}/cancel", s.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["cancelled"], true, "{resp}");
+    let t = secuscan_db::repo::tasks::get(&s.state.db, &id)
+        .await
+        .unwrap();
+    assert_eq!(t.status, "cancelled");
+    // No worker may pick it up afterwards.
+    assert!(secuscan_db::repo::tasks::claim_next(&s.state.db, "w")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet

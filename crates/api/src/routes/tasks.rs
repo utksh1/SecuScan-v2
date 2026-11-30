@@ -555,7 +555,14 @@ async fn cancel(
     }
     let cancelled = state.tasks.cancel(&t.id).await;
     if !cancelled {
-        // Not in the running map: it may have just finished.
+        // Not executing in this process: queued for, or running on, an
+        // external worker (exec_mode=workers). Cancel in the DB - the worker
+        // watches its task's status and stops. Without this, worker tasks
+        // could not be cancelled at all.
+        if repo::tasks::cancel_in_db(&state.db, &t.id).await? {
+            return Ok(Json(json!({ "cancelled": true, "status": "cancelled" })));
+        }
+        // Already terminal: it may have just finished.
         let fresh = repo::tasks::get(&state.db, &t.id).await?;
         return Ok(Json(json!({
             "cancelled": false,

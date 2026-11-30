@@ -88,7 +88,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut last_heartbeat = tokio::time::Instant::now();
     let mut last_work = tokio::time::Instant::now();
-    let mut active: usize = 0;
+    // Capacity: one permit per running task, released when its run ends
+    // (the old `active` counter was incremented and never decremented, so
+    // after max_concurrent tasks the worker stopped claiming forever).
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrent.max(1) as usize));
 
     loop {
         tokio::time::sleep(poll_interval).await;
@@ -102,17 +105,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Capacity check: never exceed the worker's own cap.
-        if active >= max_concurrent as usize {
+        let Ok(permit) = std::sync::Arc::clone(&slots).try_acquire_owned() else {
             continue;
-        }
+        };
 
         match repo::tasks::claim_next(&pool, &worker_id).await {
             Ok(Some(task)) => {
                 last_work = tokio::time::Instant::now();
                 let _ = repo::misc::bump_worker_claims(&pool, &worker_id, 1).await;
                 tracing::info!("claimed task {} ({})", task.id, task.plugin_id);
-                active += 1;
-                tokio::spawn(run_task(pool.clone(), worker_id.clone(), task));
+                let (pool, worker_id) = (pool.clone(), worker_id.clone());
+                tokio::spawn(async move {
+                    let _permit = permit; // held for the whole run, even on panic
+                    run_task(pool, worker_id, task).await;
+                });
             }
             Ok(None) => {
                 // Idle: optionally exit (CI/autoscaled workers).
@@ -132,36 +138,58 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// Execute one claimed task: same `execute_task` path as the API's manager.
 async fn run_task(pool: sqlx::SqlitePool, worker_id: String, task: secuscan_db::models::TaskRow) {
     let started = std::time::Instant::now();
-    let _ = repo::tasks::mark_running(&pool, &task.id).await;
-
-    // Load the manifest from the shared plugins dir.
-    let plugins_dir = env_or("SECUSCAN_PLUGINS_DIR", "./plugins");
-    let manifest = match secuscan_core::PluginRegistry::load_dir(std::path::Path::new(&plugins_dir))
-        .get(&task.plugin_id)
-        .cloned()
-    {
-        Some(m) => m,
-        None => {
-            let _ = repo::tasks::finish(
-                &pool,
-                &task.id,
-                repo::tasks::FinishTask {
-                    status: secuscan_core::models::TaskStatus::Failed,
-                    exit_code: None,
-                    error: Some(&format!(
-                        "plugin `{}` not available on this worker",
-                        task.plugin_id
-                    )),
-                    stats_json: "{}",
-                    output: "",
-                    output_truncated: false,
-                    status_detail: Some("plugin_unavailable_on_worker"),
-                },
-            )
-            .await;
+    // Start only while we still hold the claim: a claim released by the
+    // stale sweeper and re-claimed elsewhere (or a task cancelled while
+    // queued) must not run here as well.
+    match repo::tasks::mark_running_claimed(&pool, &task.id, &worker_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!("task {} no longer held by this worker; skipping", task.id);
             finish_worker_bookkeeping(&pool, &worker_id, &task.id).await;
             return;
         }
+        Err(e) => {
+            tracing::error!("mark_running for task {} failed: {e}", task.id);
+            finish_worker_bookkeeping(&pool, &worker_id, &task.id).await;
+            return;
+        }
+    }
+
+    let fail = |error: String, detail: &'static str| {
+        let (pool, worker_id, id) = (pool.clone(), worker_id.clone(), task.id.clone());
+        async move {
+            let _ = repo::tasks::finish_claimed(
+                &pool,
+                &id,
+                &worker_id,
+                repo::tasks::FinishTask {
+                    status: secuscan_core::models::TaskStatus::Failed,
+                    exit_code: None,
+                    error: Some(&error),
+                    stats_json: "{}",
+                    output: "",
+                    output_truncated: false,
+                    status_detail: Some(detail),
+                },
+            )
+            .await;
+            finish_worker_bookkeeping(&pool, &worker_id, &id).await;
+        }
+    };
+
+    // Load the manifest from the shared plugins dir.
+    let plugins_dir = env_or("SECUSCAN_PLUGINS_DIR", "./plugins");
+    let Some(manifest) =
+        secuscan_core::PluginRegistry::load_dir(std::path::Path::new(&plugins_dir))
+            .get(&task.plugin_id)
+            .cloned()
+    else {
+        fail(
+            format!("plugin `{}` not available on this worker", task.plugin_id),
+            "plugin_unavailable_on_worker",
+        )
+        .await;
+        return;
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<secuscan_exec::EventEnvelope>(4096);
@@ -188,23 +216,79 @@ async fn run_task(pool: sqlx::SqlitePool, worker_id: String, task: secuscan_db::
         }
     });
 
+    // An attached auth profile must resolve, exactly as in the API's
+    // manager: silently scanning unauthenticated would produce misleading
+    // results (the old worker dropped the profile and ran anyway).
+    let auth = match secuscan_exec::native::resolve_for_task(
+        &pool,
+        task.auth_profile_id.as_deref(),
+        &sink,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) => {
+            drop(sink);
+            let _ = recorder.await;
+            fail(
+                format!("auth profile resolution failed: {e}"),
+                "auth_failed",
+            )
+            .await;
+            return;
+        }
+    };
+
+    // API-side cancellation (workers mode) flips the row to `cancelled`;
+    // watch for it and stop the scan.
     let cancel = tokio_util::sync::CancellationToken::new();
+    let watcher = {
+        let (pool, id, cancel) = (pool.clone(), task.id.clone(), cancel.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                match repo::tasks::get(&pool, &id).await {
+                    Ok(t) if t.status == "cancelled" => {
+                        cancel.cancel();
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("cancel watch for task {id}: {e}"),
+                }
+            }
+        })
+    };
+
+    // Same per-scan soft cap as the manager (minutes -> seconds).
+    let max_scan_time_secs: Option<u64> =
+        serde_json::from_str::<serde_json::Value>(&task.options_json)
+            .ok()
+            .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
+            .filter(|m| (1..=1440).contains(m))
+            .map(|m| (m * 60) as u64);
+
     let inputs: std::collections::BTreeMap<String, serde_json::Value> =
         serde_json::from_str(&task.inputs_json).unwrap_or_default();
 
     let outcome = secuscan_exec::execute_task(
-        &manifest, &inputs, &sink, cancel,
-        None, // auth profiles resolve on the API side; workers run unauthenticated
+        &manifest,
+        &inputs,
+        &sink,
+        cancel,
+        auth,
         None, // OOB context: the receiver lives in the API process
-        None, // max_scan_time: the API's manager caps when it spawns locally
+        max_scan_time_secs,
     )
     .await;
+    watcher.abort();
     drop(sink);
     let _ = recorder.await;
 
-    let _ = repo::tasks::finish(
+    // Only the claim holder may write results (cancel stays sticky).
+    let wrote = repo::tasks::finish_claimed(
         &pool,
         &task.id,
+        &worker_id,
         repo::tasks::FinishTask {
             status: outcome.status,
             exit_code: outcome.exit_code.map(|c| c as i64),
@@ -222,19 +306,27 @@ async fn run_task(pool: sqlx::SqlitePool, worker_id: String, task: secuscan_db::
     )
     .await;
 
-    // Persist findings through the standard pipeline (FP memory, dedup).
-    if !outcome.findings.is_empty() {
-        if let Err(e) = repo::findings::insert_many_with_provenance(
-            &pool,
-            &task.id,
-            &task.plugin_id,
-            Some(manifest.plugin.version.as_str()),
-            &outcome.findings,
-        )
-        .await
-        {
-            tracing::error!("failed to persist findings for task {}: {e}", task.id);
+    match wrote {
+        // Persist findings through the standard pipeline (FP memory, dedup).
+        Ok(true) if !outcome.findings.is_empty() => {
+            if let Err(e) = repo::findings::insert_many_with_provenance(
+                &pool,
+                &task.id,
+                &task.plugin_id,
+                Some(manifest.plugin.version.as_str()),
+                &outcome.findings,
+            )
+            .await
+            {
+                tracing::error!("failed to persist findings for task {}: {e}", task.id);
+            }
         }
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            "task {} was reassigned while running; discarding this worker's results",
+            task.id
+        ),
+        Err(e) => tracing::error!("failed to finalize task {}: {e}", task.id),
     }
 
     finish_worker_bookkeeping(&pool, &worker_id, &task.id).await;
