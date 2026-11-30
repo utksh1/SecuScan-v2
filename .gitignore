@@ -29,3 +29,6 @@ Thumbs.db
 # Coverage / test artifacts
 coverage/
 *.lcov
+
+# TypeScript incremental build info
+*.tsbuildinfo
