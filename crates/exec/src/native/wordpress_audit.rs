@@ -212,10 +212,14 @@ fn detect_context(body: &str) -> (String, Option<String>) {
     // (handles custom content dirs like wp-content-custom).
     let content = match body.find("wp-content") {
         Some(i) => {
-            let start = body[..i]
+            let mut start = body[..i]
                 .rfind(['"', '\'', '('])
                 .map(|j| j + 1)
                 .unwrap_or(i.saturating_sub(20));
+            // i - 20 can land inside a multibyte char; move forward to one.
+            while !body.is_char_boundary(start) {
+                start += 1;
+            }
             let seg: String = body[start..]
                 .split(['"', '\'', ')'])
                 .next()
@@ -234,8 +238,7 @@ fn detect_context(body: &str) -> (String, Option<String>) {
         None => "wp-content".to_string(),
     };
     let version = body.find("name=\"generator\"").and_then(|i| {
-        let end = (i + 300).min(body.len());
-        let rest = &body[i..end];
+        let rest = super::prefix_at_most(&body[i..], 300);
         rest.find("WordPress ")
             .map(|j| {
                 rest[j + 10..]
@@ -631,6 +634,23 @@ fn _unused(_m: Method) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_context_survives_multibyte_text_near_offsets() {
+        // No quote before wp-content -> start = i - 20, which can land
+        // inside a multibyte char; generator tag followed by non-ASCII text
+        // made `i + 300` land mid-codepoint. Both used to panic.
+        let body = format!(
+            "{}wp-content/themes/x/style.css <meta name=\"generator\" content=\"{}",
+            "é".repeat(15),
+            "日本".repeat(200)
+        );
+        let _ = detect_context(&body);
+        for pad in 0..4 {
+            let b = format!("{}{}", "x".repeat(pad), body);
+            let _ = detect_context(&b);
+        }
+    }
 
     #[test]
     fn detect_context_handles_nested_paths() {

@@ -108,7 +108,7 @@ pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -
     } else {
         Err(format!(
             "unexpected Redis response: {}",
-            &resp_str[..resp_str.len().min(64)]
+            super::prefix_at_most(&resp_str, 64)
         ))
     }
 }
@@ -149,7 +149,7 @@ pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> 
         } else {
             Err(format!(
                 "unexpected FTP response after PASS: {}",
-                &r2[..r2.len().min(64)]
+                super::prefix_at_most(&r2, 64)
             ))
         }
     } else if resp_str.starts_with("530") {
@@ -160,7 +160,7 @@ pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> 
     } else {
         Err(format!(
             "unexpected FTP response after USER: {}",
-            &resp_str[..resp_str.len().min(64)]
+            super::prefix_at_most(&resp_str, 64)
         ))
     }
 }
@@ -223,7 +223,8 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
     let mut stream = connect(host, port).await?;
     // Greeting packet: [3 len][seq][protocol][server version NUL][4 fill][auth-plugin-data-part-1(8)][fill][capability(2+2)][charset(1)][status(2)][capability(2)][auth len(1)][reserved(10)][auth-plugin-data-part-2(12+)][auth-plugin-name NUL]
     let greet = read_some(&mut stream, 4096).await?;
-    if greet.len() < 40 || greet[4] == 0xff {
+    // salt_part1 reads greet[35..43]: require all 43 bytes.
+    if greet.len() < 43 || greet[4] == 0xff {
         return Err("not a MySQL greeting".into());
     }
     // auth-plugin-data is 8 bytes at offset 35 + up to 12 more after the
@@ -318,7 +319,8 @@ pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str
         .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 1024).await?;
     // AuthenticationMD5Password: 'R' len(4) 5 salt(4)
-    if resp.len() < 12 || resp[0] != b'R' || resp[8] != 5 {
+    // The md5 salt is resp[9..13]: require all 13 bytes.
+    if resp.len() < 13 || resp[0] != b'R' || resp[8] != 5 {
         if resp.len() >= 9 && resp[0] == b'R' && resp[8] == 0 {
             // AuthenticationOk — trust-authenticated server (no password).
             return Ok(ProtoResult {
@@ -532,5 +534,48 @@ pub async fn stomp_auth(host: &str, port: u16, username: &str, password: &str) -
         })
     } else {
         Err("not a STOMP server".into())
+    }
+}
+
+#[cfg(test)]
+mod short_reply_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// Serve `reply` to the first connection on an ephemeral loopback port.
+    async fn serve_once(reply: Vec<u8>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let _ = sock.write_all(&reply).await;
+                // Hold the socket open so the client reads exactly `reply`.
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn mysql_short_greeting_is_an_error_not_a_panic() {
+        // 41 bytes: passed the old `len < 40` guard, then `greet[35..43]`
+        // indexed past the end and panicked the scan task.
+        let mut greet = vec![0u8; 41];
+        greet[4] = 10; // protocol version (not 0xff error)
+        let port = serve_once(greet).await;
+        let r = mysql_auth("127.0.0.1", port, "root", "pw").await;
+        assert!(r.is_err(), "expected an error for a truncated reply");
+    }
+
+    #[tokio::test]
+    async fn postgres_short_md5_request_is_an_error_not_a_panic() {
+        // 12-byte 'R' message with auth type 5 (md5): passed `len < 12`,
+        // then `resp[9..13]` read one byte past the end.
+        let mut resp = vec![0u8; 12];
+        resp[0] = b'R';
+        resp[8] = 5;
+        let port = serve_once(resp).await;
+        let r = postgres_auth("127.0.0.1", port, "postgres", "pw").await;
+        assert!(r.is_err(), "expected an error for a truncated reply");
     }
 }

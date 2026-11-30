@@ -134,7 +134,12 @@ impl TaskManager {
             mgr.cleanup(&task_id).await;
             return;
         }
-        tokio::spawn(async move {
+        // Clones for the panic supervisor (the body moves the originals).
+        let guard_mgr = Arc::clone(&mgr);
+        let guard_task = task.clone();
+        let guard_id = task_id.clone();
+        let guard_sink = sink.clone();
+        let body = tokio::spawn(async move {
             let started = std::time::Instant::now();
             // Wait for the global slot and the plugin slot, cancellably.
             let _global_permit = tokio::select! {
@@ -280,6 +285,37 @@ impl TaskManager {
             .await;
             mgr.cleanup(&task_id).await;
         });
+        // A panic anywhere in the body (scanner, parser, finish path) would
+        // otherwise skip finish_task/cleanup: the row stays `running`
+        // forever, the cancel token leaks, and live consoles never get a
+        // `finished` frame. Supervise the handle and fail the task instead.
+        tokio::spawn(recover_if_panicked(body, move |msg| async move {
+            tracing::error!("task {} panicked: {msg}", guard_task.id);
+            let err = format!("internal error: scanner crashed ({msg})");
+            guard_mgr
+                .finish_task(
+                    &guard_task,
+                    FinishOutcome {
+                        status: TaskStatus::Failed,
+                        error: Some(err.as_str()),
+                        findings: &[],
+                        output: "",
+                        output_truncated: false,
+                        exit_code: None,
+                        stats_json: String::new(),
+                        status_detail: Some("internal_error"),
+                        plugin_version: None,
+                    },
+                )
+                .await;
+            guard_sink
+                .emit(TaskEvent::Finished {
+                    status: TaskStatus::Failed,
+                    exit_code: None,
+                })
+                .await;
+            guard_mgr.cleanup(&guard_id).await;
+        }));
     }
 
     async fn finish_task(&self, task: &TaskRow, o: FinishOutcome<'_>) {
@@ -552,5 +588,65 @@ fn event_level(e: &TaskEvent) -> &'static str {
         TaskEvent::Error(_) => "error",
         TaskEvent::Progress { .. } => "progress",
         TaskEvent::Finished { .. } => "finished",
+    }
+}
+
+/// Await `body`; if it panicked, run `recover` with the panic message.
+/// (A cancelled/aborted body is not a panic and is left alone.)
+async fn recover_if_panicked<F, Fut>(body: tokio::task::JoinHandle<()>, recover: F)
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if let Err(e) = body.await {
+        if e.is_panic() {
+            let payload = e.into_panic();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".into());
+            recover(msg).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod panic_supervisor_tests {
+    use super::recover_if_panicked;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn recovers_with_message_when_body_panics() {
+        let seen = Arc::new(Mutex::new(None::<String>));
+        let s2 = Arc::clone(&seen);
+        let body = tokio::spawn(async { panic!("byte index 7 is not a char boundary") });
+        recover_if_panicked(body, move |m| async move {
+            *s2.lock().unwrap() = Some(m);
+        })
+        .await;
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some("byte index 7 is not a char boundary")
+        );
+    }
+
+    #[tokio::test]
+    async fn does_nothing_when_body_completes_or_is_aborted() {
+        let called = Arc::new(Mutex::new(0));
+        for abort in [false, true] {
+            let c = Arc::clone(&called);
+            let body = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            });
+            if abort {
+                body.abort();
+            }
+            recover_if_panicked(body, move |_| async move {
+                *c.lock().unwrap() += 1;
+            })
+            .await;
+        }
+        assert_eq!(*called.lock().unwrap(), 0);
     }
 }

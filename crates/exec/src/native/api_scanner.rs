@@ -322,11 +322,7 @@ pub fn json_secret_key(body: &str) -> Option<String> {
 }
 
 fn truncate_json(s: &str, n: usize) -> String {
-    if s.len() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", &s[..n])
-    }
+    super::truncate_with_ellipsis(s, n)
 }
 
 // --- Sprint 2.4 (#29): deep GraphQL audit -------------------------------------------
@@ -594,6 +590,15 @@ const INTROSPECTION_QUERY: &str = r#"query IntrospectionQuery { __schema { query
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_json_never_splits_a_multibyte_char() {
+        let body = format!("{{\"name\":\"{}\"}}", "日本".repeat(200));
+        for n in 1..40 {
+            let t = truncate_json(&body, n);
+            assert!(t.len() <= n + '…'.len_utf8(), "n={n}");
+        }
+    }
 
     #[test]
     fn openapi_paths_extracted() {
