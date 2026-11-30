@@ -86,7 +86,7 @@ impl NativeScanner for DomainFinder {
 
         // --- Technique 2: organization pivot (issue #23) ---------------------
         let mut org_note = String::new();
-        let org = match read_subject_org(&target, 443, Duration::from_secs(8)).await {
+        let org = match read_subject_org(target, 443, Duration::from_secs(8)).await {
             Ok(Some(o)) if !o.trim().is_empty() => Some(o),
             Ok(Some(o)) => {
                 org_note = format!(
@@ -136,7 +136,7 @@ impl NativeScanner for DomainFinder {
         }
 
         // --- Technique 3: redirect verification (bounded) ---------------------
-        let target_reg = registrable_domain(&target);
+        let target_reg = registrable_domain(target);
         if check_redirects {
             // Verify the strongest candidates only: org-pivot first, then by
             // hit count. Bounded to 10 probes total.
@@ -151,7 +151,7 @@ impl NativeScanner for DomainFinder {
                     .filter(|(_, c)| !c.org_pivot)
                     .map(|(d, c)| (d.clone(), c.hits))
                     .collect();
-                v.sort_by(|a, b| b.1.cmp(&a.1));
+                v.sort_by_key(|(_, hits)| std::cmp::Reverse(*hits));
                 v.into_iter().map(|(d, _)| d).collect()
             };
             for d in by_hits {
@@ -161,7 +161,7 @@ impl NativeScanner for DomainFinder {
                 to_verify.push(d);
             }
             for domain in to_verify.into_iter().take(10) {
-                if redirects_to(&client, &domain, &target, &target_reg).await {
+                if redirects_to(&client, &domain, target, &target_reg).await {
                     if let Some(c) = candidates.get_mut(&domain) {
                         c.redirects_to_target = true;
                     }
@@ -401,7 +401,7 @@ async fn read_subject_org(
         .map_err(|_| "TCP connect timed out".to_string())?
         .map_err(|e| format!("TCP connect failed: {e}"))?;
 
-    let mut stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
+    let stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
         .await
         .map_err(|_| "TLS handshake timed out".to_string())?
         .map_err(|e| format!("TLS handshake failed: {e}"))?;

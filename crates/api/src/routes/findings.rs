@@ -59,11 +59,6 @@ pub fn finding_to_json(f: &FindingRow) -> Value {
     })
 }
 
-/// Effective severity for display/sorting: analyst override wins.
-fn effective_severity<'a>(f: &'a FindingRow) -> &'a str {
-    f.severity_override.as_deref().unwrap_or(&f.severity)
-}
-
 /// Parsed query string supporting repeated keys (e.g.
 /// `?severity=critical&severity=high`). serde_urlencoded rejects duplicate
 /// keys for struct fields, so we parse the raw query ourselves.
@@ -397,7 +392,7 @@ async fn triage(
         &state.db,
         &id,
         status,
-        req.severity_override.as_deref().map(|v| Some(v)),
+        req.severity_override.as_deref().map(Some),
         req.risk_level.as_deref(),
         req.verified,
         req.reason.as_deref(),

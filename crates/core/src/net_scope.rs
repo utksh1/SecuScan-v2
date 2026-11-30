@@ -56,7 +56,7 @@ pub fn classify_ip(ip: IpAddr) -> IpScope {
                 IpScope::Unspecified
             } else if (seg[0] & 0xfe) == 0xfc {
                 IpScope::Private // unique-local fc00::/7
-            } else if (seg[0] & 0xff) == 0xfe && (seg[1] & 0xc0) == 0x80 {
+            } else if seg[0] == 0xfe && (seg[1] & 0xc0) == 0x80 {
                 IpScope::LinkLocal // fe80::/10
             } else if seg[0] == 0x20 && seg[1] == 0x01 && seg[2] == 0x0d && seg[3] == 0xb8 {
                 IpScope::Documentation // 2001:db8::/32
@@ -91,12 +91,16 @@ fn classify_v4(v4: std::net::Ipv4Addr) -> IpScope {
     }
 }
 
-/// Unwrap `::ffff:a.b.c.d` (and the NAT64-form `64:ff9b::a.b.c.d`).
+/// IPv4-mapped prefix `::ffff:0:0/96`.
+const V4_MAPPED_PREFIX: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+/// NAT64 well-known prefix `64:ff9b::/96` (RFC 6052).
+const NAT64_PREFIX: [u8; 12] = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Unwrap `::ffff:a.b.c.d` and the NAT64 form `64:ff9b::a.b.c.d`.
 fn to_ipv4_mapped(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let seg = v6.octets();
-    if seg[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] {
-        Some(std::net::Ipv4Addr::new(seg[12], seg[13], seg[14], seg[15]))
-    } else if seg[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x64, 0xff] {
+    let prefix = &seg[..12];
+    if prefix == V4_MAPPED_PREFIX || prefix == NAT64_PREFIX {
         Some(std::net::Ipv4Addr::new(seg[12], seg[13], seg[14], seg[15]))
     } else {
         None
@@ -289,6 +293,11 @@ mod tests {
         assert_eq!(c("::ffff:8.8.8.8"), IpScope::Global);
         // NAT64 translation form
         assert_eq!(c("64:ff9b::808:808"), IpScope::Global); // 8.8.8.8
+        assert_eq!(c("64:ff9b::a9fe:a9fe"), IpScope::Metadata); // 169.254.169.254
+        assert_eq!(c("64:ff9b::7f00:1"), IpScope::Loopback); // 127.0.0.1
+        assert_eq!(c("64:ff9b::a00:1"), IpScope::Private); // 10.0.0.1
+                                                           // The old (wrong) byte pattern must not unwrap.
+        assert_eq!(c("::64ff:7f00:1"), IpScope::Global);
     }
 
     #[test]

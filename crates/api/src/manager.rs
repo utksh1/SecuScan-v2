@@ -367,7 +367,6 @@ impl TaskManager {
         // plugin+target; the summary rides the task events and feeds the
         // (previously dead) "diff" notification trigger, which fires only
         // when something actually changed (new or regressed findings).
-        let mut diff_summary: Option<serde_json::Value> = None;
         if task.schedule_id.is_some() && o.status == TaskStatus::Completed {
             match crate::routes::diff::compute_scheduled_diff(&self.pool, task).await {
                 Some((baseline, summary)) => {
@@ -390,7 +389,6 @@ impl TaskManager {
                             tracing::warn!("diff notification dispatch failed: {e}");
                         }
                     }
-                    diff_summary = Some(summary);
                 }
                 None => {
                     tracing::info!(

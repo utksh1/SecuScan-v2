@@ -99,7 +99,7 @@ pub async fn verify(pool: &SqlitePool, raw: &str) -> DbResult<Option<ApiKeyRow>>
                     let _ = sqlx::query(
                         "UPDATE api_keys SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
                     )
-                    .bind(&now())
+                    .bind(now())
                     .bind(&r.id)
                     .execute(pool)
                     .await;

@@ -391,8 +391,8 @@ fn html_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Str
 </div></body></html>"#,
         id = html_escape(&task.id),
         org = html_escape(&brand.org_name),
-        primary = format!("#{:02x}{:02x}{:02x}", brand.primary.0, brand.primary.1, brand.primary.2),
-        accent = format!("#{:02x}{:02x}{:02x}", brand.accent.0, brand.accent.1, brand.accent.2),
+        primary = format_args!("#{:02x}{:02x}{:02x}", brand.primary.0, brand.primary.1, brand.primary.2),
+        accent = format_args!("#{:02x}{:02x}{:02x}", brand.accent.0, brand.accent.1, brand.accent.2),
         logo_html = brand
             .logo_png
             .as_ref()

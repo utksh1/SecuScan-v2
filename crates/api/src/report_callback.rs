@@ -11,7 +11,6 @@
 //!   * `raw_json` — the full task + findings JSON
 //!   * `pdf_report` — `raw_status` plus `report_b64` (branded PDF artifact)
 
-use crate::state::SharedState;
 use secuscan_db::models::FindingRow;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
