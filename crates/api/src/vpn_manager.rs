@@ -97,9 +97,30 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 /// Is the given pid still alive?
+///
+/// Portable across Unix (the previous `/proc/<pid>` probe was Linux-only,
+/// so on macOS every tunnel looked dead). `kill(pid, 0)` sends no signal; it
+/// only checks existence. `EPERM` means the process exists but belongs to
+/// another user, which still counts as alive.
+#[cfg(unix)]
 pub fn pid_alive(pid: i64) -> bool {
-    // /proc/<pid> exists only for live processes on Linux.
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    // 0 and negatives address process *groups* in kill(2); never probe them.
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 performs only the existence/permission check.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+pub fn pid_alive(_pid: i64) -> bool {
+    false
 }
 
 /// Connect a VPN profile. Writes the config to a temp file, spawns openvpn
@@ -257,6 +278,19 @@ mod tests {
         assert!(!pid_alive(4_000_000_000));
         // Our own pid is alive.
         assert!(pid_alive(std::process::id() as i64));
+        // Group-addressing values must never be treated as a live pid.
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(-1));
+        // pid 1 (init/launchd) exists but is owned by root: EPERM => alive.
+        assert!(pid_alive(1));
+    }
+
+    #[test]
+    fn pid_alive_false_after_child_exits() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i64;
+        child.wait().unwrap(); // reaped: the pid is gone
+        assert!(!pid_alive(pid));
     }
 
     #[test]

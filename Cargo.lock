@@ -2762,6 +2762,7 @@ dependencies = [
  "hex",
  "hmac",
  "jsonwebtoken",
+ "libc",
  "rand 0.8.8",
  "regex",
  "reqwest",
