@@ -9,6 +9,7 @@ use axum::Json;
 use secuscan_core::manifest::{EngineSpec, FieldSpec, FieldType, PluginManifest};
 use secuscan_core::template::preview_command;
 use secuscan_core::validate::normalize_inputs;
+use secuscan_db::repo;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -22,7 +23,11 @@ pub fn router() -> axum::Router<SharedState> {
 }
 
 /// Serialize a manifest into the UI-facing plugin JSON.
-pub fn manifest_to_json(m: &PluginManifest, enabled: bool) -> Value {
+/// `global_consent` is the instance-wide `require_consent` setting.
+/// Admission requires consent when the manifest OR that setting does, so
+/// `safety.requires_consent` reports the effective requirement (what the UI
+/// must ask for); `manifest_requires_consent` keeps the plugin's own flag.
+pub fn manifest_to_json(m: &PluginManifest, enabled: bool, global_consent: bool) -> Value {
     let engine = match &m.engine {
         EngineSpec::Cli {
             binary,
@@ -68,7 +73,8 @@ pub fn manifest_to_json(m: &PluginManifest, enabled: bool) -> Value {
         "preset_meta": m.preset_meta,
         "safety": {
             "level": m.safety.level.label(),
-            "requires_consent": m.safety.requires_consent,
+            "requires_consent": m.safety.requires_consent || global_consent,
+            "manifest_requires_consent": m.safety.requires_consent,
             "consent_message": m.safety.consent_message,
             "allowed_targets": m.safety.allowed_targets,
             "max_concurrent": m.safety.max_concurrent,
@@ -120,13 +126,14 @@ async fn enabled_map(state: &SharedState) -> BTreeMap<String, bool> {
 
 async fn list(State(state): State<SharedState>, _user: CurrentUser) -> ApiResult<Json<Value>> {
     let enabled = enabled_map(&state).await;
+    let global_consent = repo::misc::get_require_consent(&state.db).await?;
     let registry = state.registry.read().await;
     let items: Vec<Value> = registry
         .all()
         .iter()
         .map(|m| {
             let is_enabled = *enabled.get(&m.plugin.id).unwrap_or(&true);
-            manifest_to_json(m, is_enabled)
+            manifest_to_json(m, is_enabled, global_consent)
         })
         .collect();
     Ok(Json(json!({
@@ -145,6 +152,7 @@ async fn get_one(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let enabled = enabled_map(&state).await;
+    let global_consent = repo::misc::get_require_consent(&state.db).await?;
     let registry = state.registry.read().await;
     let m = registry
         .get(&id)
@@ -152,6 +160,7 @@ async fn get_one(
     Ok(Json(manifest_to_json(
         m,
         *enabled.get(&id).unwrap_or(&true),
+        global_consent,
     )))
 }
 

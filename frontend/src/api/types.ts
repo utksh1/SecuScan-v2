@@ -68,7 +68,11 @@ export interface Plugin {
   preset_meta?: Record<string, PresetMeta>
   safety: {
     level: SafetyLevel
+    /** Effective requirement: the manifest flag OR the instance-wide
+     *  require_consent setting. This is what admission enforces. */
     requires_consent: boolean
+    /** The plugin manifest's own flag (informational). */
+    manifest_requires_consent?: boolean
     consent_message?: string
     allowed_targets: string[]
     max_concurrent: number

@@ -1556,6 +1556,59 @@ async fn tasks_queued_for_workers_can_be_cancelled() {
         .is_none());
 }
 
+/// Regression: admission requires consent when the manifest OR the global
+/// `require_consent` setting (default on) demands it, but /plugins only
+/// reported the manifest flag. The UI hid the consent checkbox for plugins
+/// with `requires_consent = false` and every launch then failed with 400.
+#[tokio::test]
+async fn plugins_report_the_effective_consent_requirement() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+    let get = || async {
+        let v: serde_json::Value = c
+            .get(format!("{}/plugins/sevtest", s.base))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        v
+    };
+    // sevtest's manifest says requires_consent = false; global default is on.
+    let p = get().await;
+    assert_eq!(p["safety"]["requires_consent"], true, "{p}");
+    assert_eq!(p["safety"]["manifest_requires_consent"], false);
+    let list: serde_json::Value = c
+        .get(format!("{}/plugins", s.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let in_list = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "sevtest")
+        .unwrap();
+    assert_eq!(in_list["safety"]["requires_consent"], true);
+
+    // Admin turns the global requirement off: the manifest decides again.
+    let resp = c
+        .put(format!("{}/admin/settings", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"require_consent": false}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    assert_eq!(get().await["safety"]["requires_consent"], false);
+}
+
 /// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet
 /// registry) but the handler was never routed, so it returned 404.
 #[tokio::test]
