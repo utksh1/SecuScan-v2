@@ -307,7 +307,7 @@ impl NativeScanner for WebsiteScanner {
             // Sprint 3.2 (#31): feature-based soft-404 classification with
             // probability + label, replacing the 4-line keyword heuristic.
             // Partial keeps the finding but demotes it (uncertain).
-            let s404 = secuscan_core::soft404::classify_body(&body, Some(&path));
+            let s404 = secuscan_core::soft404::classify_body(&body, Some(path));
             if s404.label == secuscan_core::soft404::Soft404Label::Hit {
                 soft404_skipped += 1;
                 continue;

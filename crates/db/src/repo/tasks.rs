@@ -239,7 +239,7 @@ pub async fn claim_next(pool: &SqlitePool, worker_id: &str) -> DbResult<Option<T
     };
     sqlx::query("UPDATE tasks SET claimed_by = ?1, claimed_at = ?2 WHERE id = ?3")
         .bind(worker_id)
-        .bind(&now())
+        .bind(now())
         .bind(&task.id)
         .execute(&mut *tx)
         .await?;

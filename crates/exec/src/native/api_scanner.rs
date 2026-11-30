@@ -329,39 +329,6 @@ fn truncate_json(s: &str, n: usize) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn openapi_paths_extracted() {
-        let spec =
-            r#"{"openapi":"3.0.0","paths":{"/pets":{"get":{},"post":{}},"/pets/{id}":{"get":{}}}}"#;
-        let v = parse_spec(spec).unwrap();
-        let ops = operations(&v);
-        assert!(ops.contains(&"GET /pets".into()));
-        assert!(ops.contains(&"POST /pets".into()));
-        assert_eq!(ops.len(), 3);
-    }
-
-    #[test]
-    fn yaml_spec_parses() {
-        let spec = "openapi: 3.0.0\npaths:\n  /health:\n    get: {}\n";
-        let v = parse_spec(spec).unwrap();
-        assert!(operations(&v).contains(&"GET /health".into()));
-    }
-
-    #[test]
-    fn secret_keys_detected() {
-        assert_eq!(json_secret_key(r#"{"ok":true}"#), None);
-        assert_eq!(
-            json_secret_key(r#"{"access_token":"x"}"#).as_deref(),
-            Some("access_token")
-        );
-        assert_eq!(json_secret_key("not-json"), None);
-    }
-}
-
 // --- Sprint 2.4 (#29): deep GraphQL audit -------------------------------------------
 
 /// Parse the introspection response into an endpoint map (queries, mutations,
@@ -623,3 +590,36 @@ async fn graphql_audit(client: &reqwest::Client, gql: &str) -> Vec<Finding> {
 }
 
 const INTROSPECTION_QUERY: &str = r#"query IntrospectionQuery { __schema { queryType { name } mutationType { name } types { kind name fields { name args { name type { name kind ofType { name kind } } } } } } }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openapi_paths_extracted() {
+        let spec =
+            r#"{"openapi":"3.0.0","paths":{"/pets":{"get":{},"post":{}},"/pets/{id}":{"get":{}}}}"#;
+        let v = parse_spec(spec).unwrap();
+        let ops = operations(&v);
+        assert!(ops.contains(&"GET /pets".into()));
+        assert!(ops.contains(&"POST /pets".into()));
+        assert_eq!(ops.len(), 3);
+    }
+
+    #[test]
+    fn yaml_spec_parses() {
+        let spec = "openapi: 3.0.0\npaths:\n  /health:\n    get: {}\n";
+        let v = parse_spec(spec).unwrap();
+        assert!(operations(&v).contains(&"GET /health".into()));
+    }
+
+    #[test]
+    fn secret_keys_detected() {
+        assert_eq!(json_secret_key(r#"{"ok":true}"#), None);
+        assert_eq!(
+            json_secret_key(r#"{"access_token":"x"}"#).as_deref(),
+            Some("access_token")
+        );
+        assert_eq!(json_secret_key("not-json"), None);
+    }
+}

@@ -194,7 +194,7 @@ pub async fn register_worker(
     .bind(name)
     .bind(tags)
     .bind(max_concurrent)
-    .bind(&crate::now())
+    .bind(crate::now())
     .execute(db)
     .await?;
     Ok(())
@@ -202,7 +202,7 @@ pub async fn register_worker(
 
 pub async fn heartbeat_worker(db: &SqlitePool, id: &str) -> DbResult<()> {
     sqlx::query("UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2")
-        .bind(&crate::now())
+        .bind(crate::now())
         .bind(id)
         .execute(db)
         .await?;

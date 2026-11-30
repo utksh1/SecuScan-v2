@@ -182,7 +182,7 @@ async fn run_task(pool: sqlx::SqlitePool, worker_id: String, task: secuscan_db::
             .bind(env.task_id.to_string())
             .bind(&rec_ts)
             .bind(level)
-            .bind(&serde_json::to_string(&env.event).unwrap_or_default())
+            .bind(serde_json::to_string(&env.event).unwrap_or_default())
             .execute(&rec_pool)
             .await;
         }

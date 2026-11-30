@@ -64,9 +64,9 @@ impl NativeScanner for PasswordAuditScanner {
 
         // Sprint 2.3 (#27): network protocol audit — native clients for the
         // text-friendly protocols; hydra for the binary ones (SSH/SMB/RDP/VNC).
-        if let Some((host, port)) = parse_protocol_target(&target, &protocol) {
+        if let Some((host, port)) = parse_protocol_target(&target, protocol) {
             return run_protocol_audit(
-                &protocol,
+                protocol,
                 &host,
                 port,
                 &pairs,
@@ -460,7 +460,7 @@ impl Pacer {
         }
         if self.attempts_per_period > 0
             && self.attempted > 0
-            && self.attempted % self.attempts_per_period == 0
+            && self.attempted.is_multiple_of(self.attempts_per_period)
             && self.lockout_pause_ms > 0
         {
             tokio::time::sleep(Duration::from_millis(self.lockout_pause_ms)).await;
@@ -520,11 +520,9 @@ async fn run_protocol_audit(
             Ok(r) if r.authenticated_as.is_some() => Ok(vec![finding(
                 Severity::Critical,
                 format!("Docker API exposed without authentication ({host}:{port})"),
-                format!(
-                    "The Docker Engine API answers HTTP requests with no authentication. \
+                "The Docker Engine API answers HTTP requests with no authentication. \
                      This grants full root-equivalent control over the host: containers, \
-                     volumes, and mounted filesystems."
-                ),
+                     volumes, and mounted filesystems.".to_string(),
                 "Bind the Docker socket to 127.0.0.1 only; enable TLS client auth (2376) behind the firewall; never expose 2375 publicly.",
                 host,
                 json!({ "protocol": "docker", "port": port, "version_context": r.context }),

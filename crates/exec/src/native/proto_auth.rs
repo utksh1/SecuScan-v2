@@ -52,7 +52,7 @@ async fn read_some(stream: &mut TcpStream, max: usize) -> Result<Vec<u8>, String
     Ok(buf)
 }
 
-/// --- Redis (RESP, port 6379) -----------------------------------------------
+// --- Redis (RESP, port 6379) -----------------------------------------------
 
 pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -60,7 +60,7 @@ pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -
     // or -NOAUTH (auth required → try credentials).
     let _ = read_some(&mut stream, 256).await;
     let cmd = if password.is_empty() {
-        format!("*1\r\n$4\r\nPING\r\n")
+        "*1\r\n$4\r\nPING\r\n".to_string()
     } else if username.is_empty() || username == "default" {
         format!(
             "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
@@ -99,12 +99,8 @@ pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -
     } else if resp_str.starts_with("-NOAUTH") {
         // Requires auth but we sent PING — not a credential failure.
         Err("Redis requires authentication (NOAUTH)".into())
-    } else if resp_str.starts_with("-ERR") || resp_str.starts_with("-WRONGPASS") {
-        Ok(ProtoResult {
-            authenticated_as: None,
-            context: String::new(),
-        })
     } else if resp_str.starts_with('-') {
+        // -ERR / -WRONGPASS / any other error reply: credentials rejected.
         Ok(ProtoResult {
             authenticated_as: None,
             context: String::new(),
@@ -117,7 +113,7 @@ pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -
     }
 }
 
-/// --- FTP (port 21) ----------------------------------------------------------
+// --- FTP (port 21) ----------------------------------------------------------
 
 pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -169,7 +165,7 @@ pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> 
     }
 }
 
-/// --- Telnet (port 23, prompt heuristic) --------------------------------------
+// --- Telnet (port 23, prompt heuristic) --------------------------------------
 
 pub async fn telnet_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -220,7 +216,7 @@ pub async fn telnet_auth(host: &str, port: u16, username: &str, password: &str) 
     }
 }
 
-/// --- MySQL (3306, mysql_native_password) --------------------------------------
+// --- MySQL (3306, mysql_native_password) --------------------------------------
 
 pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     use sha1::{Digest, Sha1};
@@ -254,7 +250,7 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
     // mysql_native_password: SHA1(password) XOR SHA1(salt + SHA1(SHA1(password)))
     let s1 = Sha1::digest(password.as_bytes());
     let mut h2 = Sha1::new();
-    h2.update(&s1);
+    h2.update(s1);
     let s2 = h2.finalize();
     let mut h3 = Sha1::new();
     h3.update(&salt);
@@ -300,7 +296,7 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
     }
 }
 
-/// --- PostgreSQL (5432, md5 auth) ----------------------------------------------
+// --- PostgreSQL (5432, md5 auth) ----------------------------------------------
 
 pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     use md5::{Digest, Md5};
@@ -371,7 +367,7 @@ pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str
     }
 }
 
-/// --- MQTT (1883/8883, CONNECT) -----------------------------------------------
+// --- MQTT (1883/8883, CONNECT) -----------------------------------------------
 
 pub async fn mqtt_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -434,7 +430,7 @@ pub async fn mqtt_auth(host: &str, port: u16, username: &str, password: &str) ->
     }
 }
 
-/// --- Docker API (2375/2376, HTTP /version) -------------------------------------
+// --- Docker API (2375/2376, HTTP /version) -------------------------------------
 
 pub async fn docker_check(host: &str, port: u16) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -463,7 +459,7 @@ pub async fn docker_check(host: &str, port: u16) -> ProtoResult2 {
     }
 }
 
-/// --- WinRM (5985, HTTP Basic over SOAP) -----------------------------------------
+// --- WinRM (5985, HTTP Basic over SOAP) -----------------------------------------
 
 pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let auth = format!("Basic {}", (format!("{username}:{password}")));
@@ -512,7 +508,7 @@ pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -
     Err("unexpected WinRM response".into())
 }
 
-/// --- STOMP (61613, CONNECT frame) -----------------------------------------------
+// --- STOMP (61613, CONNECT frame) -----------------------------------------------
 
 pub async fn stomp_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;

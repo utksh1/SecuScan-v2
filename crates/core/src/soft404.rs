@@ -115,7 +115,7 @@ pub fn extract_features(body: &str, requested_path: Option<&str>) -> Soft404Feat
         .count();
 
     let requested_path_echo = requested_path
-        .and_then(|p| p.split('/').filter(|s| !s.is_empty()).next_back())
+        .and_then(|p| p.split('/').rfind(|s| !s.is_empty()))
         .map(|seg| seg.len() > 3 && lower.contains(&seg.to_ascii_lowercase()))
         .unwrap_or(false);
 

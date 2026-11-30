@@ -23,7 +23,6 @@
 //! ./target/release/secuscan-oob-dns
 //! ```
 
-use secuscan_db::repo;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
@@ -220,7 +219,6 @@ async fn handle_query(
 
     // Copy the question section (qname + qtype + qclass).
     let qname_start = 12;
-    let qname_end = offset + 2; // + qtype(2) + qclass(2) = offset+4
     let qtype_end = (offset + 4).min(packet.len());
     response.extend_from_slice(&packet[qname_start..qtype_end.min(packet.len())]);
 

@@ -35,13 +35,6 @@ struct WpContext {
     version: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct WpProbe {
-    url: String,
-    body: String,
-    status: u16,
-}
-
 #[async_trait]
 impl NativeScanner for WordpressAudit {
     fn id(&self) -> &'static str {
@@ -220,11 +213,11 @@ fn detect_context(body: &str) -> (String, Option<String>) {
     let content = match body.find("wp-content") {
         Some(i) => {
             let start = body[..i]
-                .rfind(|c| c == '"' || c == '\'' || c == '(')
+                .rfind(['"', '\'', '('])
                 .map(|j| j + 1)
                 .unwrap_or(i.saturating_sub(20));
             let seg: String = body[start..]
-                .split(|c| c == '"' || c == '\'' || c == ')')
+                .split(['"', '\'', ')'])
                 .next()
                 .unwrap_or("wp-content")
                 .trim_end_matches('/')
@@ -246,7 +239,7 @@ fn detect_context(body: &str) -> (String, Option<String>) {
         rest.find("WordPress ")
             .map(|j| {
                 rest[j + 10..]
-                    .split(|c: char| c == '"' || c == '\'' || c == '<')
+                    .split(['"', '\'', '<'])
                     .next()
                     .unwrap_or("")
                     .to_string()
@@ -277,7 +270,7 @@ fn interesting_probes(target: &str, content: &str) -> Vec<String> {
     ]
 }
 
-fn interesting_finding(url: &str, status: u16, body: &str, wp: &WpContext) -> Option<Finding> {
+fn interesting_finding(url: &str, status: u16, body: &str, _wp: &WpContext) -> Option<Finding> {
     if status != 200 {
         return None;
     }
@@ -360,22 +353,21 @@ fn interesting_finding(url: &str, status: u16, body: &str, wp: &WpContext) -> Op
             json!({ "check": "timthumb" }),
         ));
     }
-    if url.contains(".bak") || url.contains(".sql") || url.ends_with("~") {
-        if lower.contains("wp-config")
+    if (url.contains(".bak") || url.contains(".sql") || url.ends_with("~"))
+        && (lower.contains("wp-config")
             || lower.contains("create table")
             || lower.contains("insert into")
-            || !body.is_empty()
-        {
-            return Some(issue(
-                Severity::High,
-                FindingKind::SuspectedIssue,
-                "Configuration/backup file exposed".into(),
-                "A WordPress configuration or database backup file is publicly readable.".into(),
-                "Remove the backup from the webroot and rotate any exposed credentials.".into(),
-                url,
-                json!({ "check": "backup" }),
-            ));
-        }
+            || !body.is_empty())
+    {
+        return Some(issue(
+            Severity::High,
+            FindingKind::SuspectedIssue,
+            "Configuration/backup file exposed".into(),
+            "A WordPress configuration or database backup file is publicly readable.".into(),
+            "Remove the backup from the webroot and rotate any exposed credentials.".into(),
+            url,
+            json!({ "check": "backup" }),
+        ));
     }
     None
 }
@@ -634,7 +626,7 @@ fn capitalize(s: &str) -> String {
 
 // silence unused-method warning for Method (kept for future login-vector)
 #[allow(dead_code)]
-fn _unused(m: Method) {}
+fn _unused(_m: Method) {}
 
 #[cfg(test)]
 mod tests {

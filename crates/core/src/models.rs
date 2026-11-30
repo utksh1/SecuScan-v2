@@ -268,8 +268,6 @@ impl Finding {
     }
 }
 
-/// Current UTC timestamp in RFC 3339 format (used across DB and API layers).
-
 /// Deterministic cross-scan finding identity (issue #15).
 ///
 /// sha256 over the identity tuple with a unit separator — stable across

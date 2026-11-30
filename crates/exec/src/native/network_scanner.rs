@@ -201,9 +201,8 @@ fn which(binary: &str) -> Result<std::path::PathBuf, std::io::Error> {
 fn build_nmap_args(target: &str, ports: &str) -> Vec<String> {
     let port_args: Vec<String> = if ports == "top-100" {
         vec!["--top-ports".into(), "100".into()]
-    } else if ports.contains('-') {
-        vec!["-p".into(), ports.into()]
     } else {
+        // Single ports, lists and ranges all pass through `-p`.
         vec!["-p".into(), ports.into()]
     };
     vec![
