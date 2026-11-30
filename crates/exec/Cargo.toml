@@ -3,6 +3,7 @@ name = "secuscan-exec"
 description = "SecuScan v2 task executor: subprocess runner, native scanners, plugin rate limiting"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
