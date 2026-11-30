@@ -213,13 +213,12 @@ impl TaskManager {
 
             // Sprint 2.2 (#25): user-set per-scan soft cap (minutes ->
             // seconds) — ends Completed with partial findings.
-            let max_scan_time_secs: Option<u64> = serde_json::from_str::<serde_json::Value>(
-                &task.options_json,
-            )
-            .ok()
-            .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
-            .filter(|m| (1..=1440).contains(m))
-            .map(|m| (m * 60) as u64);
+            let max_scan_time_secs: Option<u64> =
+                serde_json::from_str::<serde_json::Value>(&task.options_json)
+                    .ok()
+                    .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
+                    .filter(|m| (1..=1440).contains(m))
+                    .map(|m| (m * 60) as u64);
 
             let outcome = execute_task(
                 &manifest,
@@ -384,12 +383,9 @@ impl TaskManager {
                         summary["improved"].as_i64().unwrap_or(0),
                     );
                     if new_n > 0 || reg_n > 0 {
-                        if let Err(e) = crate::notifications_engine::fire_diff_rules(
-                            &self.pool,
-                            task,
-                            &summary,
-                        )
-                        .await
+                        if let Err(e) =
+                            crate::notifications_engine::fire_diff_rules(&self.pool, task, &summary)
+                                .await
                         {
                             tracing::warn!("diff notification dispatch failed: {e}");
                         }
@@ -415,9 +411,7 @@ impl TaskManager {
         // Sprint 2.1 (#24): scan-completion callback (push instead of poll).
         // Configured at launch via `report_callback`; delivered with the
         // same HMAC-signing + SSRF guard as notification webhooks.
-        if let Ok(opts) =
-            serde_json::from_str::<serde_json::Value>(&task.options_json)
-        {
+        if let Ok(opts) = serde_json::from_str::<serde_json::Value>(&task.options_json) {
             if let Some(cb) = opts.get("report_callback").filter(|v| !v.is_null()) {
                 let pool = self.pool.clone();
                 let cb = cb.clone();

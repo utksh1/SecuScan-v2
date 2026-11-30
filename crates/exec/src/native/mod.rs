@@ -19,10 +19,10 @@ pub mod http_headers;
 pub mod http_recon;
 pub mod http_request_logger;
 pub mod js_analyzer;
+pub mod net_guard;
 pub mod param_finder;
 pub mod password_audit;
 pub mod people_hunter;
-pub mod net_guard;
 pub mod port_scanner;
 pub mod reverse_dns;
 pub mod subdomain_finder;
@@ -242,6 +242,8 @@ mod oob_ctx_tests {
 
     #[test]
     fn no_public_url_means_no_callback() {
-        assert!(ctx(None, Some("pttabcdef123456")).callback_url("x").is_none());
+        assert!(ctx(None, Some("pttabcdef123456"))
+            .callback_url("x")
+            .is_none());
     }
 }

@@ -47,17 +47,10 @@ pub async fn create(pool: &SqlitePool, s: NewSchedule<'_>) -> DbResult<ScheduleR
         Some(f) => {
             let tz = s.tz.unwrap_or("UTC");
             let anchor = s.anchor_time.unwrap_or("00:00");
-            let first = secuscan_core::models::compute_next_named_anchor(
-                f,
-                anchor,
-                tz,
-                &now(),
-            )
-            .ok_or_else(|| {
-                DbError::Invalid(format!(
-                    "invalid frequency/anchor/tz: {f} {anchor} {tz}"
-                ))
-            })?;
+            let first = secuscan_core::models::compute_next_named_anchor(f, anchor, tz, &now())
+                .ok_or_else(|| {
+                    DbError::Invalid(format!("invalid frequency/anchor/tz: {f} {anchor} {tz}"))
+                })?;
             (
                 first,
                 Some(f.to_string()),

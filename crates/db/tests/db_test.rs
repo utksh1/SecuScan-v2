@@ -361,22 +361,32 @@ async fn dashboard_counters() {
 #[sqlx::test]
 async fn oob_expired_handlers_purge_with_hits(pool: sqlx::SqlitePool) {
     use secuscan_db::repo;
-    let user = repo::users::create(&pool, "oob-purge@test.local", "Purge Fixture", "h", "scanner")
-        .await
-        .unwrap();
+    let user = repo::users::create(
+        &pool,
+        "oob-purge@test.local",
+        "Purge Fixture",
+        "h",
+        "scanner",
+    )
+    .await
+    .unwrap();
     // ttl_seconds = -1 → already expired at creation.
     let h = repo::oob::create_handler(&pool, None, &user.id, "expired-h", "http_logger", "{}", -1)
         .await
         .unwrap();
-    let live = repo::oob::create_handler(&pool, None, &user.id, "live-h", "http_logger", "{}", 3_600)
-        .await
-        .unwrap();
+    let live =
+        repo::oob::create_handler(&pool, None, &user.id, "live-h", "http_logger", "{}", 3_600)
+            .await
+            .unwrap();
     repo::oob::record_hit(&pool, &h.id, None, r#"{"method":"GET"}"#)
         .await
         .unwrap();
 
     let purged = repo::oob::purge_expired(&pool).await.unwrap();
-    assert!(purged >= 2, "expired handler + its hit purged (got {purged})");
+    assert!(
+        purged >= 2,
+        "expired handler + its hit purged (got {purged})"
+    );
 
     let remaining = repo::oob::list_handlers(&pool, None).await.unwrap();
     assert_eq!(remaining.len(), 1, "only the live handler remains");

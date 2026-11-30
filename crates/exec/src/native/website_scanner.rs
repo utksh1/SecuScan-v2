@@ -134,10 +134,7 @@ impl NativeScanner for WebsiteScanner {
                     .ok()
                     .and_then(|u| u.port_or_known_default())
                     .unwrap_or(80);
-                (
-                    scope.host.clone(),
-                    std::net::SocketAddr::new(*ip, port),
-                )
+                (scope.host.clone(), std::net::SocketAddr::new(*ip, port))
             })
             .collect();
         let client = super::auth::authed_client_pinned(true, timeout, auth.as_ref(), &pins)?;

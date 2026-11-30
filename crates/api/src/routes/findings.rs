@@ -313,7 +313,9 @@ async fn triage(
     }
     if let Some(reason) = &req.reason {
         if reason.chars().count() > 1000 {
-            return Err(ApiError::BadRequest("reason must be ≤1000 characters".into()));
+            return Err(ApiError::BadRequest(
+                "reason must be ≤1000 characters".into(),
+            ));
         }
     }
     if let Some(v) = &req.severity_override {
@@ -427,7 +429,9 @@ async fn bulk_triage(
 ) -> ApiResult<Json<Value>> {
     user.require_scanner()?;
     if req.ids.is_empty() || req.ids.len() > 1000 {
-        return Err(ApiError::BadRequest("ids must contain 1..=1000 findings".into()));
+        return Err(ApiError::BadRequest(
+            "ids must contain 1..=1000 findings".into(),
+        ));
     }
     let status = req
         .analyst_status
@@ -440,7 +444,9 @@ async fn bulk_triage(
         .ok_or_else(|| ApiError::BadRequest("analyst_status is required for bulk triage".into()))?;
     if let Some(reason) = &req.reason {
         if reason.chars().count() > 1000 {
-            return Err(ApiError::BadRequest("reason must be ≤1000 characters".into()));
+            return Err(ApiError::BadRequest(
+                "reason must be ≤1000 characters".into(),
+            ));
         }
     }
     // Authorization: every finding's task workspace must be writable. Batch
@@ -483,10 +489,8 @@ async fn bulk_triage(
                     Ok(t) => t,
                     Err(_) => continue,
                 };
-                let fingerprint = repo::finding_dedup::target_fingerprint(
-                    f.url.as_deref(),
-                    t.target.as_deref(),
-                );
+                let fingerprint =
+                    repo::finding_dedup::target_fingerprint(f.url.as_deref(), t.target.as_deref());
                 let key = format!(
                     "{}|{}|{}|{}",
                     t.workspace_id.as_deref().unwrap_or(""),
@@ -565,7 +569,9 @@ async fn create(
     .await?;
     let title = req.title.trim();
     if title.is_empty() || title.len() > 300 {
-        return Err(ApiError::BadRequest("title must be 1..=300 characters".into()));
+        return Err(ApiError::BadRequest(
+            "title must be 1..=300 characters".into(),
+        ));
     }
     let severity = Severity::parse(&req.severity)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown severity `{}`", req.severity)))?;
@@ -578,7 +584,11 @@ async fn create(
             Some(tpl.remediation.clone()),
         )
     } else {
-        (title.to_string(), req.description.clone(), req.remediation.clone())
+        (
+            title.to_string(),
+            req.description.clone(),
+            req.remediation.clone(),
+        )
     };
 
     let finding = secuscan_core::models::Finding {

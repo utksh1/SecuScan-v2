@@ -80,11 +80,7 @@ impl RateLimiter {
             // Disabled: always allow, advertise no consumption.
             return Some((u32::MAX, entry.0 + WINDOW_SECS));
         }
-        let count = if read {
-            &mut entry.1
-        } else {
-            &mut entry.2
-        };
+        let count = if read { &mut entry.1 } else { &mut entry.2 };
         if *count >= limit {
             return None;
         }
@@ -127,11 +123,7 @@ fn is_read(method: &axum::http::Method) -> bool {
         || method == axum::http::Method::OPTIONS
 }
 
-pub async fn enforce(
-    State(state): State<SharedState>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub async fn enforce(State(state): State<SharedState>, req: Request, next: Next) -> Response {
     let limiter = &state.rate_limiter;
     // OOB public callback receiver is exempt: target callbacks must never
     // be throttled by an operator's quota (handler-level hit caps already
@@ -212,7 +204,10 @@ mod tests {
         let c = identity_of(&req_with(&[("x-api-key", "super-secret-token")]));
         assert_eq!(a, b, "same credential → same bucket");
         assert_ne!(a, c, "different credential types → different buckets");
-        assert!(!a.unwrap().contains("super"), "raw secret never in bucket key");
+        assert!(
+            !a.unwrap().contains("super"),
+            "raw secret never in bucket key"
+        );
     }
 
     fn req_with(kvs: &[(&str, &str)]) -> Request {

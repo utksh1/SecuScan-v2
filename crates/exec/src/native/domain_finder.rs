@@ -89,15 +89,19 @@ impl NativeScanner for DomainFinder {
         let org = match read_subject_org(&target, 443, Duration::from_secs(8)).await {
             Ok(Some(o)) if !o.trim().is_empty() => Some(o),
             Ok(Some(o)) => {
-                org_note = format!("Target certificate has an empty Organization (`{o}`); org pivot skipped.");
+                org_note = format!(
+                    "Target certificate has an empty Organization (`{o}`); org pivot skipped."
+                );
                 None
             }
             Ok(None) => {
-                org_note = "Target certificate has no Organization field; org pivot skipped.".to_string();
+                org_note =
+                    "Target certificate has no Organization field; org pivot skipped.".to_string();
                 None
             }
             Err(e) => {
-                org_note = format!("Could not read the target's certificate ({e}); org pivot skipped.");
+                org_note =
+                    format!("Could not read the target's certificate ({e}); org pivot skipped.");
                 None
             }
         };
@@ -181,7 +185,10 @@ impl NativeScanner for DomainFinder {
             }
             let mut sources = vec![format!("CT logs ({} hits)", cand.hits)];
             if cand.org_pivot {
-                sources.push(format!("same Organization `{}`", org.as_deref().unwrap_or("")));
+                sources.push(format!(
+                    "same Organization `{}`",
+                    org.as_deref().unwrap_or("")
+                ));
             }
             if cand.redirects_to_target {
                 sources.push("web endpoint redirects to target".to_string());
@@ -195,11 +202,17 @@ impl NativeScanner for DomainFinder {
                     "Domain `{domain}` is likely related to `{target}` — signals: {}.",
                     sources.join("; ")
                 ),
-                remediation: "Verify ownership and ensure each related domain is inventoried and monitored.".into(),
+                remediation:
+                    "Verify ownership and ensure each related domain is inventoried and monitored."
+                        .into(),
                 proof: format!(
                     "crt.sh entries for {domain}: {}{}",
                     cand.hits,
-                    if cand.org_pivot { " (org-pivot match)" } else { "" }
+                    if cand.org_pivot {
+                        " (org-pivot match)"
+                    } else {
+                        ""
+                    }
                 ),
                 url: None,
                 metadata: json!({
@@ -237,10 +250,7 @@ impl NativeScanner for DomainFinder {
     }
 }
 
-async fn query_crtsh(
-    client: &Client,
-    url: &str,
-) -> Result<Vec<serde_json::Value>, String> {
+async fn query_crtsh(client: &Client, url: &str) -> Result<Vec<serde_json::Value>, String> {
     let resp = client
         .get(url)
         .send()
@@ -312,12 +322,7 @@ fn registrable_domain(domain: &str) -> String {
 /// Bounded redirect probe: GET http(s)://domain (redirects disabled) and
 /// check whether the Location target is the target domain or shares its
 /// registrable domain. Silent on any failure — verification is best-effort.
-async fn redirects_to(
-    client: &Client,
-    domain: &str,
-    target: &str,
-    target_reg: &str,
-) -> bool {
+async fn redirects_to(client: &Client, domain: &str, target: &str, target_reg: &str) -> bool {
     for scheme in ["https", "http"] {
         let url = format!("{scheme}://{domain}/");
         let resp = match client
@@ -342,7 +347,11 @@ async fn redirects_to(
             }
             // Location without a scheme (relative) still names a host when
             // it looks like a domain — check the registrable domain match.
-            let loc_reg = registrable_domain(loc_lower.trim_start_matches("http://").trim_start_matches("https://"));
+            let loc_reg = registrable_domain(
+                loc_lower
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://"),
+            );
             if !target_reg.is_empty() && loc_reg == target_reg {
                 return true;
             }
@@ -484,8 +493,7 @@ mod tests {
 
         // Parse exactly like read_subject_org does (no network in the test).
         use x509_parser::prelude::FromDer;
-        let (_, parsed) =
-            x509_parser::certificate::X509Certificate::from_der(der).unwrap();
+        let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(der).unwrap();
         let org = parsed
             .subject()
             .iter()
