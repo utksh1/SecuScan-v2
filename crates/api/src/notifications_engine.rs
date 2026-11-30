@@ -29,6 +29,43 @@ use std::time::Duration;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Enabled rules that may fire for `task`: the candidates for its
+/// workspace (plus workspace-less rules), kept only when the rule's
+/// creator could read this task through the API. Without this filter a
+/// workspace-less rule fired for every user's tasks, delivering other
+/// tenants' (incl. private-workspace) scan results to its webhook.
+/// Admin-created rules still see everything, exactly as admins do.
+async fn rules_for_task(
+    db: &SqlitePool,
+    task: &TaskRow,
+) -> Result<Vec<NotificationRuleRow>, String> {
+    let candidates =
+        repo::notifications::list_rules_for_workspace(db, task.workspace_id.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+    let mut allowed = Vec::with_capacity(candidates.len());
+    for rule in candidates {
+        let Ok(Some(creator)) = repo::users::find_by_id(db, &rule.created_by).await else {
+            // Creator deleted: the rule has no one entitled to its output.
+            continue;
+        };
+        let creator = crate::auth::extractor::CurrentUser(creator);
+        if crate::access::require_resource_db(
+            db,
+            &creator,
+            task.workspace_id.as_deref(),
+            &task.user_id,
+            crate::access::WorkspacePermission::Read,
+        )
+        .await
+        .is_ok()
+        {
+            allowed.push(rule);
+        }
+    }
+    Ok(allowed)
+}
+
 /// Sprint 2.2 (#25): fire notification rules whose trigger kind is "diff" —
 /// the previously dead stub now wired from the scheduler's auto-diff path.
 /// Called only when a scheduled run's diff shows new or regressed findings.
@@ -37,9 +74,7 @@ pub async fn fire_diff_rules(
     task: &TaskRow,
     diff_summary: &Value,
 ) -> Result<(), String> {
-    let rules = repo::notifications::list_rules_for_workspace(db, task.workspace_id.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    let rules = rules_for_task(db, task).await?;
     for rule in rules {
         let rule_def: Value = serde_json::from_str(&rule.rules_json).unwrap_or(Value::Null);
         let triggers = rule_def
@@ -87,9 +122,7 @@ pub async fn fire_for_task(
     task: &TaskRow,
     findings: &[Finding],
 ) -> Result<(), String> {
-    let rules = repo::notifications::list_rules_for_workspace(db, task.workspace_id.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
+    let rules = rules_for_task(db, task).await?;
     for rule in rules {
         let rule_def: Value = serde_json::from_str(&rule.rules_json).unwrap_or(Value::Null);
         let triggers = rule_def

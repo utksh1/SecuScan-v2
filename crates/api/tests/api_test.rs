@@ -4791,6 +4791,133 @@ async fn report_callback_delivers_signed_payload_on_finish() {
     );
 }
 
+/// Notification dispatch runs after the task is finalized, asynchronously —
+/// poll a rule's delivery log until `pred` holds (or give up).
+async fn wait_rule_log(
+    s: &TestServer,
+    c: &reqwest::Client,
+    token: &str,
+    rule_id: &str,
+    pred: impl Fn(&[serde_json::Value]) -> bool,
+) -> Vec<serde_json::Value> {
+    let mut items = Vec::new();
+    for _ in 0..50 {
+        let log: serde_json::Value = c
+            .get(format!("{}/notifications/{}/log", s.base, rule_id))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        items = log["items"].as_array().cloned().unwrap_or_default();
+        if pred(&items) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    items
+}
+
+/// Create a scanner-role user and return its access token.
+async fn scanner_token(s: &TestServer, c: &reqwest::Client, admin: &str, email: &str) -> String {
+    let resp = c
+        .post(format!("{}/admin/users", s.base))
+        .bearer_auth(admin)
+        .json(&serde_json::json!({
+            "email": email, "name": email, "password": "scanner-pass-123", "role": "scanner"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({"email": email, "password": "scanner-pass-123"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    body["access_token"].as_str().unwrap().to_string()
+}
+
+/// Regressions:
+/// 1. A rule with no workspace fired for EVERY user's tasks, so any scanner
+///    could receive other tenants' (incl. private-workspace) scan results.
+/// 2. `scan_status` triggers were evaluated against the pre-finish row
+///    (status "queued"), so `completed`/`failed` never matched.
+#[tokio::test]
+async fn notification_rules_fire_only_for_tasks_their_creator_can_read() {
+    let s = spawn_app().await;
+    let (c, admin) = login(&s).await;
+    let alice = scanner_token(&s, &c, &admin, "alice@test.local").await;
+    let bob = scanner_token(&s, &c, &admin, "bob@test.local").await;
+
+    let rule: serde_json::Value = c
+        .post(format!("{}/notifications", s.base))
+        .bearer_auth(&alice)
+        .json(&serde_json::json!({
+            "name": "alice-global",
+            "rules": {
+                "triggers": [{ "kind": "scan_status", "status": "completed" }],
+                "actions": [{ "kind": "webhook", "url": "http://alice-receiver.test/hook" }],
+            },
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rule_id = rule["id"].as_str().expect("rule created").to_string();
+
+    let run = |tok: String| {
+        let c = c.clone();
+        let base = s.base.clone();
+        async move {
+            let t: serde_json::Value = c
+                .post(format!("{base}/tasks"))
+                .bearer_auth(&tok)
+                .json(&serde_json::json!({
+                    "plugin_id": "port-scanner",
+                    "inputs": {"target": "127.0.0.1", "ports": "1"},
+                    "consent_granted": true,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let id = t["id"].as_str().unwrap().to_string();
+            let done = wait_terminal(&c, &base, &tok, &id).await;
+            assert_eq!(done["status"], "completed");
+            id
+        }
+    };
+    let bob_task = run(bob.clone()).await;
+    let alice_task = run(alice.clone()).await;
+
+    // Positive control first: Alice's own completed task fires her rule.
+    let log = wait_rule_log(&s, &c, &alice, &rule_id, |items| {
+        items.iter().any(|e| e["task_id"] == alice_task)
+    })
+    .await;
+    assert!(
+        log.iter().any(|e| e["task_id"] == alice_task),
+        "scan_status=completed must fire for the creator's own task: {log:?}"
+    );
+    // Bob's task finished earlier, so its dispatch is long done: it must
+    // never have reached Alice's webhook.
+    assert!(
+        !log.iter().any(|e| e["task_id"] == bob_task),
+        "another user's task leaked to Alice's rule: {log:?}"
+    );
+}
+
 // --- Max-Parity Sprint 2.2 (#25): scheduler + lifecycle ------------------------------
 // Auto-diff on scheduled runs (the monitoring loop): two scheduled runs of
 // the deterministic difftest plugin produce a diff summary, fire the
@@ -4902,18 +5029,14 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
         .as_str()
         .unwrap()
         .to_string();
-    let log: serde_json::Value = c
-        .get(format!("{}/notifications/{}/log", s.base, rule_id))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let diff_events: Vec<_> = log["items"]
-        .as_array()
-        .unwrap()
+    // Dispatch runs asynchronously after the task is finalized: poll.
+    let log_items = wait_rule_log(&s, &c, &token, &rule_id, |items| {
+        items
+            .iter()
+            .any(|e| e["task_id"] == task3_id && e["payload"]["event"] == "scan.diff")
+    })
+    .await;
+    let diff_events: Vec<_> = log_items
         .iter()
         .filter(|e| e["task_id"] == task3_id && e["payload"]["event"] == "scan.diff")
         .collect();
@@ -4929,9 +5052,7 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
         "B regressed high->critical"
     );
     // Runs 1 (no baseline) and 2 (unchanged) fired nothing.
-    let earlier = log["items"]
-        .as_array()
-        .unwrap()
+    let earlier = log_items
         .iter()
         .filter(|e| {
             e["task_id"]
