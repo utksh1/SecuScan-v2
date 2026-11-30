@@ -3,6 +3,55 @@
 All notable changes to SecuScan v2. This project follows semantic versioning from its
 first tagged release.
 
+## Unreleased -- Remediation phase 1: broken features and data leaks
+
+Each item below shipped with a regression test that failed before the fix.
+
+### Security
+- **Cross-tenant notification leak.** A notification rule with no
+  workspace fired for every user's tasks (including private workspaces),
+  delivering their scan results to the rule creator's webhook. Rules now
+  fire only for tasks their creator can read via the API.
+- **Callback secret exposed.** The `report_callback` HMAC secret was stored
+  in plaintext and returned by `GET /tasks`, the task list, the dashboard
+  and `raw_json` callbacks. It is now encrypted at rest and always `***`.
+- **MCP approval scope.** An approved MCP scan could add a `report_callback`
+  and push all findings to any URL; the callback destination and
+  `max_scan_time_minutes` are now part of the approved scope.
+
+### Fixes
+- **Auth profiles and OOB markers were never applied.** They were written
+  after the task row was handed to the executor, so "authenticated" scans
+  ran unauthenticated and blind payloads had no marker. Validation now runs
+  before the INSERT, so rejected requests no longer leave orphan `queued`
+  rows (which also stalled their schedule forever).
+- **Scans could hang in `running` forever** when a scanner panicked; remote
+  bytes could trigger it (multibyte pages, short MySQL/PostgreSQL replies,
+  1-byte DNS CAA records). Those panics are fixed and the task manager now
+  fails a crashed task cleanly.
+- **`scan_status` notification triggers never matched** (evaluated against
+  the pre-finish row), and webhooks delayed task finalization while holding
+  scan slots. Dispatch now runs after the task is finalized, detached.
+- **Schedules:** `once` could never be created, `hourly` fired on every tick
+  once past the anchor, daily runs drifted an hour across DST, and anchors
+  inside a DST gap failed.
+- **Password audit:** the default `http-basic` mode always failed (since
+  4.13.0 it was routed to the wire-protocol engine).
+- **Distributed workers:** a worker stopped claiming after `max_concurrent`
+  tasks; worker tasks could not be cancelled; every API restart failed all
+  queued and worker-held tasks; stale claims were only swept at startup;
+  a reclaimed task could run twice; workers silently dropped auth profiles
+  and ignored `max_scan_time_minutes`.
+- **Docker:** the `oob-dns` compose service could never run (wrong nesting,
+  wrong image, binary not shipped). Now valid, built, and opt-in via the
+  `oob-dns` profile; CI validates the compose file positively.
+- **Global consent:** `/plugins` reported only the manifest consent flag,
+  so the UI hid the consent checkbox for three plugins whose launches then
+  always failed. It now reports the effective requirement.
+- **Findings page:** auto-fetched every page in a loop (67 requests for a
+  2-page result in the test), never showed triage changes, and dropped
+  focus while searching. Tasks page search had the same focus bug.
+
 ## Unreleased -- Remediation phase 0: CI green, broken dashboard, NAT64 guard
 
 From the full-repository audit. No new features. (Version number left for
