@@ -47,9 +47,11 @@ pub async fn fire_diff_rules(
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        eprintln!(
-            "DEBUG fire_diff_rules: rule {} enabled={} triggers={:?}",
-            rule.id, rule.enabled, triggers
+        tracing::debug!(
+            rule_id = %rule.id,
+            enabled = rule.enabled,
+            ?triggers,
+            "fire_diff_rules: evaluating rule"
         );
         if !triggers
             .iter()
