@@ -479,7 +479,10 @@ async fn full_task_lifecycle_with_findings_and_reports() {
     let resp = auth(c.post(format!("{}/tasks", s.base)))
         .json(&serde_json::json!({
             "plugin_id": "port-scanner",
-            "inputs": {"target": "127.0.0.1", "ports": format!("{},{}", port, port + 1)},
+            // One open port (ours) and one known-closed port. `port + 1` was
+            // racy: parallel tests' ephemeral listeners can land on it. Port
+            // 1 (tcpmux) is privileged and never listened on in test envs.
+            "inputs": {"target": "127.0.0.1", "ports": format!("{port},1")},
             "consent_granted": true,
         }))
         .send()
