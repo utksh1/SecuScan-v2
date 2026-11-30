@@ -43,6 +43,8 @@ pub fn router() -> axum::Router<SharedState> {
             "/workspaces/:id/vpn",
             axum::routing::get(get_workspace_vpn).put(attach_vpn_to_workspace),
         )
+        // Distributed execution fleet registry (admin; see DEPLOYMENT.md).
+        .route("/workers", axum::routing::get(list_workers))
 }
 
 // --- Sniper ----------------------------------------------------------------

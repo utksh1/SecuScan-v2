@@ -1366,6 +1366,54 @@ async fn dashboard_summary_works_for_non_admin() {
     }
 }
 
+/// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet
+/// registry) but the handler was never routed, so it returned 404.
+#[tokio::test]
+async fn workers_registry_is_routed_and_admin_only() {
+    let s = spawn_app().await;
+    let (c, admin_token) = login(&s).await;
+
+    let resp = c
+        .get(format!("{}/workers", s.base))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert!(body["items"].is_array(), "{body}");
+
+    let resp = c
+        .post(format!("{}/admin/users", s.base))
+        .bearer_auth(&admin_token)
+        .json(&serde_json::json!({
+            "email": "workers-viewer@test.local", "name": "V",
+            "password": "viewer-pass-123", "role": "viewer"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let v: serde_json::Value = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({
+            "email": "workers-viewer@test.local", "password": "viewer-pass-123"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let resp = c
+        .get(format!("{}/workers", s.base))
+        .bearer_auth(v["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+}
+
 // ---------------------------------------------------------------------------
 // Workspaces + first-class targets (cycle 7 feature work).
 // ---------------------------------------------------------------------------
