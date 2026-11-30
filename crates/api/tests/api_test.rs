@@ -1366,6 +1366,86 @@ async fn dashboard_summary_works_for_non_admin() {
     }
 }
 
+/// Regression: `auth_profile_id`, `oob_marker` and `vpn_profile_id` were
+/// written by UPDATEs *after* the INSERT, so the row handed to the executor
+/// (and returned here) never carried them: authenticated scans ran
+/// unauthenticated and blind payloads had no OOB marker. Validation also
+/// ran after the INSERT, leaving orphan `queued` rows on rejection.
+#[tokio::test]
+async fn created_task_row_carries_auth_profile_and_oob_marker() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+
+    let profile: serde_json::Value = c
+        .post(format!("{}/auth-profiles", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "name": "session", "method": "cookie",
+            "config": {"cookies": [{"name": "sid", "value": "v"}]},
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pid = profile["id"].as_str().unwrap();
+
+    let resp = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+            "auth_profile_id": pid,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let task: serde_json::Value = resp.json().await.unwrap();
+    // The 201 body is the exact row passed to the executor.
+    assert_eq!(task["auth_profile_id"], pid, "{task}");
+    assert!(
+        task["oob_marker"].as_str().is_some_and(|m| !m.is_empty()),
+        "{task}"
+    );
+
+    // A request rejected by validation must not leave a queued row behind.
+    let resp = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+            "max_scan_time_minutes": 0,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    let resp = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+            "auth_profile_id": "does-not-exist",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks")
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "rejected requests must not persist task rows");
+}
+
 /// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet
 /// registry) but the handler was never routed, so it returned 404.
 #[tokio::test]

@@ -227,6 +227,28 @@ pub async fn validate_and_create_task(
 )> {
     let admitted = admit_request(state, user, req).await?;
 
+    // Every check runs BEFORE the INSERT: a rejected request must not leave
+    // an orphan `queued` row (which nothing can cancel, and which makes the
+    // scheduler's overlap guard skip that schedule forever).
+
+    // Sprint 2.2 (#25): per-scan soft cap bounds.
+    if let Some(m) = req.max_scan_time_minutes {
+        if !(1..=1440).contains(&m) {
+            return Err(ApiError::BadRequest(
+                "max_scan_time_minutes must be between 1 and 1440".into(),
+            ));
+        }
+    }
+
+    // v2.6.0 — auth profile (the executor injects its cookies/headers).
+    // Max-Parity Sprint 1.1: the profile must exist AND belong to the
+    // caller (admins may attach anyone's) — attaching another user's
+    // credentials would be an access-control violation.
+    if let Some(pid) = &req.auth_profile_id {
+        let profile = repo::auth_profiles::get(&state.db, pid).await?;
+        crate::access::require_owner(user, &profile.created_by)?;
+    }
+
     // v3.1.1 — VPN pre-flight. A workspace pinned to a VPN profile refuses
     // tasks unless the tunnel is up (or can be brought up right now). This
     // is a security property, not a convenience: an internal scan launched
@@ -253,53 +275,6 @@ pub async fn validate_and_create_task(
                     ))
                 })?;
             vpn_stamp = Some(vpid);
-        }
-    }
-
-    // persist + spawn
-    let row = repo::tasks::create(
-        &state.db,
-        repo::tasks::NewTask {
-            user_id: &user.0.id,
-            plugin_id: &admitted.manifest.plugin.id,
-            plugin_name: &admitted.manifest.plugin.name,
-            target: admitted.target.as_deref(),
-            inputs_json: &serde_json::to_string(&admitted.normalized)
-                .unwrap_or_else(|_| "{}".into()),
-            options_json: &json!({
-                "preset": req.preset,
-                "consent_granted": req.consent_granted,
-                "report_callback": req.report_callback,
-                "max_scan_time_minutes": req.max_scan_time_minutes,
-            })
-            .to_string(),
-            workflow_run_id,
-            workspace_id: req.workspace_id.as_deref(),
-            schedule_id,
-        },
-    )
-    .await?;
-
-    // v2.6.0 — attach auth profile if provided (sets task.auth_profile_id;
-    // the executor reads it to inject cookies/headers into the scan).
-    // Max-Parity Sprint 1.1: the profile must exist AND belong to the
-    // caller (admins may attach anyone's) — attaching another user's
-    // credentials would be an access-control violation.
-    if let Some(pid) = &req.auth_profile_id {
-        let profile = repo::auth_profiles::get(&state.db, pid).await?;
-        crate::access::require_owner(user, &profile.created_by)?;
-        let _ = sqlx::query("UPDATE tasks SET auth_profile_id = ? WHERE id = ?")
-            .bind(pid)
-            .bind(&row.id)
-            .execute(&state.db)
-            .await;
-    }
-
-    if let Some(m) = req.max_scan_time_minutes {
-        if !(1..=1440).contains(&m) {
-            return Err(ApiError::BadRequest(
-                "max_scan_time_minutes must be between 1 and 1440".into(),
-            ));
         }
     }
 
@@ -332,25 +307,40 @@ pub async fn validate_and_create_task(
         }
     }
 
-    // v3.0.0 — assign a per-scan OOB marker for blind-vuln correlation.
-    // The marker (e.g. "ptt1a2b3c4d") is appended to payloads by web
-    // scanners; when the target calls back to /oob/<handler> the marker
-    // correlates the hit back to this task.
+    // v3.0.0 — per-scan OOB marker for blind-vuln correlation. Web scanners
+    // append it to payloads; a callback to /oob/<handler> echoing it is
+    // correlated back to this task.
     let marker = secuscan_db::repo::oob::new_marker();
-    let _ = sqlx::query("UPDATE tasks SET oob_marker = ? WHERE id = ?")
-        .bind(&marker)
-        .bind(&row.id)
-        .execute(&state.db)
-        .await;
 
-    // v3.1.1 — record the VPN profile that guaranteed this task's route.
-    if let Some(vpid) = &vpn_stamp {
-        let _ = sqlx::query("UPDATE tasks SET vpn_profile_id = ? WHERE id = ?")
-            .bind(vpid)
-            .bind(&row.id)
-            .execute(&state.db)
-            .await;
-    }
+    // Persist. auth_profile_id / oob_marker / vpn_profile_id are written in
+    // the INSERT itself: the returned row is what the executor runs, and in
+    // workers mode a polling worker may claim the row immediately — a
+    // follow-up UPDATE would race and the scan would run without them.
+    let row = repo::tasks::create(
+        &state.db,
+        repo::tasks::NewTask {
+            user_id: &user.0.id,
+            plugin_id: &admitted.manifest.plugin.id,
+            plugin_name: &admitted.manifest.plugin.name,
+            target: admitted.target.as_deref(),
+            inputs_json: &serde_json::to_string(&admitted.normalized)
+                .unwrap_or_else(|_| "{}".into()),
+            options_json: &json!({
+                "preset": req.preset,
+                "consent_granted": req.consent_granted,
+                "report_callback": req.report_callback,
+                "max_scan_time_minutes": req.max_scan_time_minutes,
+            })
+            .to_string(),
+            workflow_run_id,
+            workspace_id: req.workspace_id.as_deref(),
+            schedule_id,
+            auth_profile_id: req.auth_profile_id.as_deref(),
+            oob_marker: Some(&marker),
+            vpn_profile_id: vpn_stamp.as_deref(),
+        },
+    )
+    .await?;
 
     Ok((row, admitted.manifest, admitted.normalized))
 }

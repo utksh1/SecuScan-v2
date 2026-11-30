@@ -518,7 +518,9 @@ async fn run_tool(
             inputs,
             preset: node.preset.clone(),
             consent_granted: true,
-            auth_profile_id: None,
+            // Validated (exists + owned by the robot's user) and written at
+            // INSERT time by validate_and_create_task.
+            auth_profile_id: auth_profile_id.map(str::to_string),
             report_callback: None,
             workspace_id: workspace_id.map(str::to_string),
             max_scan_time_minutes: None,
@@ -532,14 +534,6 @@ async fn run_tool(
             .bind(&task.id)
             .execute(&state.db)
             .await;
-        // Also set auth_profile_id if provided.
-        if let Some(pid) = auth_profile_id {
-            let _ = sqlx::query("UPDATE tasks SET auth_profile_id = ? WHERE id = ?")
-                .bind(pid)
-                .bind(&task.id)
-                .execute(&state.db)
-                .await;
-        }
         state.tasks.spawn(task.clone(), manifest, normalized).await;
         // Wait for terminal state.
         let deadline = Instant::now() + std::time::Duration::from_secs(86_400);

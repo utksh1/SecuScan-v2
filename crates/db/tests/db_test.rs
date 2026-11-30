@@ -112,6 +112,9 @@ async fn task_and_findings_flow() {
             workflow_run_id: None,
             workspace_id: None,
             schedule_id: None,
+            auth_profile_id: None,
+            oob_marker: None,
+            vpn_profile_id: None,
         },
     )
     .await
@@ -338,6 +341,9 @@ async fn dashboard_counters() {
             workflow_run_id: None,
             workspace_id: None,
             schedule_id: None,
+            auth_profile_id: None,
+            oob_marker: None,
+            vpn_profile_id: None,
         },
     )
     .await
@@ -414,6 +420,9 @@ async fn worker_claims_are_atomic_and_stale_claims_release(pool: sqlx::SqlitePoo
                 workflow_run_id: None,
                 workspace_id: None,
                 schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
             },
         )
         .await

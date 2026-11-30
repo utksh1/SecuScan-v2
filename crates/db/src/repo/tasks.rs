@@ -18,6 +18,14 @@ pub struct NewTask<'a> {
     pub workspace_id: Option<&'a str>,
     /// Recurring schedule that auto-launched this task, if any.
     pub schedule_id: Option<&'a str>,
+    /// Auth profile the executor injects (cookies/headers). Must be set at
+    /// INSERT time: the executor (or a polling worker) may read the row
+    /// immediately, so a follow-up UPDATE would race and be lost.
+    pub auth_profile_id: Option<&'a str>,
+    /// Per-scan OOB correlation marker (same INSERT-time requirement).
+    pub oob_marker: Option<&'a str>,
+    /// VPN profile that guaranteed this task's route, if any.
+    pub vpn_profile_id: Option<&'a str>,
 }
 
 pub async fn create(pool: &SqlitePool, t: NewTask<'_>) -> DbResult<TaskRow> {
@@ -39,21 +47,22 @@ pub async fn create(pool: &SqlitePool, t: NewTask<'_>) -> DbResult<TaskRow> {
         workspace_id: t.workspace_id.map(str::to_string),
         schedule_id: t.schedule_id.map(str::to_string),
         robot_run_id: None,
-        auth_profile_id: None,
-        oob_marker: None,
+        auth_profile_id: t.auth_profile_id.map(str::to_string),
+        oob_marker: t.oob_marker.map(str::to_string),
         status_detail: None,
         claimed_by: None,
         claimed_at: None,
         sniper_run_id: None,
-        vpn_profile_id: None,
+        vpn_profile_id: t.vpn_profile_id.map(str::to_string),
         created_at: now(),
         started_at: None,
         finished_at: None,
     };
     sqlx::query(
         "INSERT INTO tasks (id, user_id, plugin_id, plugin_name, target, status, inputs_json, \
-         options_json, output_truncated, workflow_run_id, workspace_id, schedule_id, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12)",
+         options_json, output_truncated, workflow_run_id, workspace_id, schedule_id, created_at, \
+         auth_profile_id, oob_marker, vpn_profile_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )
     .bind(&row.id)
     .bind(&row.user_id)
@@ -67,6 +76,9 @@ pub async fn create(pool: &SqlitePool, t: NewTask<'_>) -> DbResult<TaskRow> {
     .bind(&row.workspace_id)
     .bind(&row.schedule_id)
     .bind(&row.created_at)
+    .bind(&row.auth_profile_id)
+    .bind(&row.oob_marker)
+    .bind(&row.vpn_profile_id)
     .execute(pool)
     .await?;
     Ok(row)
