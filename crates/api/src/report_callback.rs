@@ -31,7 +31,16 @@ pub async fn deliver(
         .get("format")
         .and_then(Value::as_str)
         .unwrap_or("raw_status");
-    let secret = cb.get("secret").and_then(Value::as_str).unwrap_or("");
+    // Stored encrypted at rest (see routes::tasks); legacy plaintext rows
+    // pass through decrypt_from_storage unchanged.
+    let secret = match cb.get("secret").and_then(Value::as_str) {
+        Some(stored) if !stored.is_empty() => {
+            secuscan_core::crypto::decrypt_from_storage(stored)
+                .map_err(|e| format!("callback secret unreadable: {e}"))?
+        }
+        _ => String::new(),
+    };
+    let secret = secret.as_str();
 
     let task = secuscan_db::repo::tasks::get(pool, task_id)
         .await

@@ -312,6 +312,21 @@ pub async fn validate_and_create_task(
     // correlated back to this task.
     let marker = secuscan_db::repo::oob::new_marker();
 
+    // The callback HMAC secret is encrypted at rest and never echoed back
+    // (task_to_json redacts it); report_callback::deliver decrypts it.
+    let report_callback = match &req.report_callback {
+        Some(cb) => {
+            let mut cb = cb.clone();
+            if let Some(secret) = cb.secret.as_deref().filter(|s| !s.is_empty()) {
+                cb.secret = Some(secuscan_core::crypto::encrypt_to_storage(secret).map_err(
+                    |e| ApiError::Internal(format!("failed to encrypt callback secret: {e}")),
+                )?);
+            }
+            Some(cb)
+        }
+        None => None,
+    };
+
     // Persist. auth_profile_id / oob_marker / vpn_profile_id are written in
     // the INSERT itself: the returned row is what the executor runs, and in
     // workers mode a polling worker may claim the row immediately — a
@@ -328,7 +343,7 @@ pub async fn validate_and_create_task(
             options_json: &json!({
                 "preset": req.preset,
                 "consent_granted": req.consent_granted,
-                "report_callback": req.report_callback,
+                "report_callback": report_callback,
                 "max_scan_time_minutes": req.max_scan_time_minutes,
             })
             .to_string(),
@@ -356,6 +371,20 @@ async fn create(
     Ok((StatusCode::CREATED, Json(task_to_json(&row, false))))
 }
 
+/// Replace a stored report_callback secret with "***" so no API surface
+/// (task detail/list, dashboard, raw_json callbacks) ever returns it.
+fn redact_task_options(mut options: Value) -> Value {
+    if let Some(secret) = options
+        .get_mut("report_callback")
+        .and_then(|cb| cb.get_mut("secret"))
+    {
+        if secret.as_str().is_some_and(|s| !s.is_empty()) {
+            *secret = json!("***");
+        }
+    }
+    options
+}
+
 pub fn task_to_json(t: &TaskRow, include_output: bool) -> Value {
     let mut v = json!({
         "id": t.id,
@@ -366,7 +395,9 @@ pub fn task_to_json(t: &TaskRow, include_output: bool) -> Value {
         "status": t.status,
         "status_detail": t.status_detail,
         "inputs": serde_json::from_str::<Value>(&t.inputs_json).unwrap_or(json!({})),
-        "options": serde_json::from_str::<Value>(&t.options_json).unwrap_or(json!({})),
+        "options": redact_task_options(
+            serde_json::from_str::<Value>(&t.options_json).unwrap_or(json!({})),
+        ),
         "exit_code": t.exit_code,
         "error": t.error,
         "stats": serde_json::from_str::<Value>(t.stats_json.as_deref().unwrap_or("null")).unwrap_or(Value::Null),

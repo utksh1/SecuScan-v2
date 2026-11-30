@@ -1446,6 +1446,66 @@ async fn created_task_row_carries_auth_profile_and_oob_marker() {
     assert_eq!(n, 1, "rejected requests must not persist task rows");
 }
 
+/// Regression: the report_callback HMAC secret was stored in plaintext in
+/// options_json and returned verbatim by every task endpoint, so any
+/// workspace reader (or an MCP scan key) could read it and forge
+/// signed callbacks.
+#[tokio::test]
+async fn report_callback_secret_is_never_returned_or_stored_in_plaintext() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+    let secret = "cb-secret-do-not-leak-7f3a";
+
+    let resp = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+            "report_callback": {
+                "url": "http://127.0.0.1:9/hook", "format": "raw_status", "secret": secret
+            },
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let body = resp.text().await.unwrap();
+    assert!(
+        !body.contains(secret),
+        "create response leaks secret: {body}"
+    );
+    let task: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    // The callback is still visibly configured, just redacted.
+    assert_eq!(task["options"]["report_callback"]["secret"], "***");
+
+    for path in [
+        format!("/tasks/{id}"),
+        "/tasks".to_string(),
+        "/dashboard/summary".to_string(),
+    ] {
+        let body = c
+            .get(format!("{}{}", s.base, path))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!body.contains(secret), "GET {path} leaks secret");
+    }
+
+    let (raw,): (String,) = sqlx::query_as("SELECT options_json FROM tasks WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+    assert!(!raw.contains(secret), "secret stored in plaintext: {raw}");
+}
+
 /// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet
 /// registry) but the handler was never routed, so it returned 404.
 #[tokio::test]
