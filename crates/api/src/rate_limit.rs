@@ -482,6 +482,8 @@ mod tests {
         let config = std::sync::Arc::new(crate::config::Config {
             addr: "127.0.0.1:0".parse().unwrap(),
             db_url,
+            db_max_connections: 5,
+            db_busy_timeout_ms: 5000,
             jwt_secret: "rate-limit-test-secret".to_string(),
             plugins_dir: plugins_dir.clone(),
             frontend_dir: dir.join("frontend"),
@@ -506,6 +508,7 @@ mod tests {
         let db = secuscan_db::open(&config.db_url).await.unwrap();
         let registry = secuscan_core::PluginRegistry::load_dir(&plugins_dir);
         let tasks = crate::manager::TaskManager::start(db.clone(), config.clone());
+        let metrics = tasks.metrics.clone();
         std::sync::Arc::new(crate::state::AppState {
             rate_limiter,
             login_limiter: Default::default(),
@@ -513,6 +516,7 @@ mod tests {
             config,
             registry: std::sync::Arc::new(tokio::sync::RwLock::new(registry)),
             tasks,
+            metrics,
         })
     }
 

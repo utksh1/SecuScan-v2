@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod manager;
 pub mod mcp_key_scope;
+pub mod metrics;
 pub mod notifications_engine;
 pub mod rate_limit;
 pub mod report_callback;

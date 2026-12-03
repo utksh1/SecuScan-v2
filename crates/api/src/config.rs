@@ -6,6 +6,10 @@ use std::net::SocketAddr;
 pub struct Config {
     pub addr: SocketAddr,
     pub db_url: String,
+    /// Maximum SQLite connection pool size (`SECUSCAN_DB_MAX_CONNECTIONS`, default `5`).
+    pub db_max_connections: u32,
+    /// SQLite `busy_timeout` in milliseconds (`SECUSCAN_DB_BUSY_TIMEOUT_MS`, default `5000`).
+    pub db_busy_timeout_ms: u64,
     pub jwt_secret: String,
     pub plugins_dir: std::path::PathBuf,
     /// Built frontend bundle served as the SPA.
@@ -173,6 +177,14 @@ impl Config {
         Ok(Config {
             addr,
             db_url,
+            db_max_connections: env_or("SECUSCAN_DB_MAX_CONNECTIONS", "5")
+                .parse::<u32>()
+                .unwrap_or(5)
+                .max(1),
+            db_busy_timeout_ms: env_or("SECUSCAN_DB_BUSY_TIMEOUT_MS", "5000")
+                .parse::<u64>()
+                .unwrap_or(5000)
+                .max(100),
             jwt_secret,
             plugins_dir: std::path::PathBuf::from(env_or("SECUSCAN_PLUGINS_DIR", "./plugins")),
             frontend_dir: std::path::PathBuf::from(env_or(
