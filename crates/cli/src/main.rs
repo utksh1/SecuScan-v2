@@ -92,6 +92,39 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Evaluate the soft-404 classifier against a domain-disjoint dataset manifest.
+    Soft404Eval {
+        /// Path to the dataset manifest (.json or .jsonl).
+        #[arg(long, default_value = "fixtures/soft404/manifest.json")]
+        dataset: PathBuf,
+        /// Split to evaluate (train, val, or holdout).
+        #[arg(long, default_value = "holdout")]
+        split: String,
+        /// Output format printed to stdout (json, csv, or both).
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Optional file path to write JSON metrics report.
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        /// Optional file path to write CSV metrics report.
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
+        /// Disable validation-only Platt calibration and threshold tuning.
+        #[arg(long)]
+        no_calibrate: bool,
+        /// Optional commit SHA metadata override.
+        #[arg(long)]
+        commit: Option<String>,
+        /// Fail (exit 2) if binary Hit F1 is below this bound.
+        #[arg(long)]
+        min_hit_f1: Option<f64>,
+        /// Fail (exit 2) if binary Hit precision is below this bound.
+        #[arg(long)]
+        min_hit_precision: Option<f64>,
+        /// Fail (exit 2) if binary Hit false-positive rate exceeds this bound.
+        #[arg(long)]
+        max_hit_fpr: Option<f64>,
+    },
 }
 
 /// The OpenAPI spec committed at `docs/openapi.json` — the same bytes the
@@ -158,8 +191,132 @@ fn main() -> Result<()> {
         },
         Commands::Serve => serve(),
         Commands::ExportOpenapi { output } => export_openapi(output),
+        Commands::Soft404Eval {
+            dataset,
+            split,
+            format,
+            out_json,
+            out_csv,
+            no_calibrate,
+            commit,
+            min_hit_f1,
+            min_hit_precision,
+            max_hit_fpr,
+        } => run_soft404_eval(Soft404EvalArgs {
+            dataset,
+            split,
+            format,
+            out_json,
+            out_csv,
+            no_calibrate,
+            commit,
+            min_hit_f1,
+            min_hit_precision,
+            max_hit_fpr,
+        }),
     };
     exit
+}
+
+struct Soft404EvalArgs {
+    dataset: PathBuf,
+    split: String,
+    format: String,
+    out_json: Option<PathBuf>,
+    out_csv: Option<PathBuf>,
+    no_calibrate: bool,
+    commit: Option<String>,
+    min_hit_f1: Option<f64>,
+    min_hit_precision: Option<f64>,
+    max_hit_fpr: Option<f64>,
+}
+
+fn detect_git_commit() -> String {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn run_soft404_eval(args: Soft404EvalArgs) -> Result<()> {
+    let split = secuscan_core::soft404_eval::Split::parse(&args.split)?;
+    let fmt = args.format.trim().to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "json" | "csv" | "both") {
+        anyhow::bail!(
+            "--format must be `json`, `csv`, or `both`, got `{}`",
+            args.format
+        );
+    }
+
+    let corpus = secuscan_core::soft404_eval::load_dataset_file(&args.dataset)
+        .with_context(|| format!("loading dataset {}", args.dataset.display()))?;
+    let commit = args.commit.unwrap_or_else(detect_git_commit);
+    let opts = secuscan_core::soft404_eval::EvalOptions {
+        split,
+        calibrate: !args.no_calibrate,
+        commit: Some(commit),
+        ece_bins: 10,
+    };
+    let report = secuscan_core::soft404_eval::evaluate_corpus(&corpus, &opts)?;
+    let json_text = secuscan_core::soft404_eval::report_to_json(&report)?;
+    let csv_text = secuscan_core::soft404_eval::report_to_csv(&report);
+
+    if let Some(path) = &args.out_json {
+        std::fs::write(path, format!("{json_text}\n"))
+            .with_context(|| format!("writing JSON report to {}", path.display()))?;
+    }
+    if let Some(path) = &args.out_csv {
+        std::fs::write(path, &csv_text)
+            .with_context(|| format!("writing CSV report to {}", path.display()))?;
+    }
+
+    match fmt.as_str() {
+        "json" => println!("{json_text}"),
+        "csv" => print!("{csv_text}"),
+        "both" => {
+            println!("{json_text}");
+            println!("\n{csv_text}");
+        }
+        _ => unreachable!(),
+    }
+
+    let mut gate_failed = false;
+    if let Some(min_f1) = args.min_hit_f1 {
+        if report.binary_classifier.f1 < min_f1 {
+            eprintln!(
+                "soft404-eval gate failed: binary Hit F1 {:.4} < {:.4}",
+                report.binary_classifier.f1, min_f1
+            );
+            gate_failed = true;
+        }
+    }
+    if let Some(min_p) = args.min_hit_precision {
+        if report.binary_classifier.precision < min_p {
+            eprintln!(
+                "soft404-eval gate failed: binary Hit precision {:.4} < {:.4}",
+                report.binary_classifier.precision, min_p
+            );
+            gate_failed = true;
+        }
+    }
+    if let Some(max_fpr) = args.max_hit_fpr {
+        if report.binary_classifier.false_positive_rate > max_fpr {
+            eprintln!(
+                "soft404-eval gate failed: binary Hit FPR {:.4} > {:.4}",
+                report.binary_classifier.false_positive_rate, max_fpr
+            );
+            gate_failed = true;
+        }
+    }
+    if gate_failed {
+        std::process::exit(2);
+    }
+    Ok(())
 }
 
 fn export_openapi(output: Option<PathBuf>) -> Result<()> {

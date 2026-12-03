@@ -21,6 +21,7 @@ pub mod net_scope;
 pub mod parser_engine;
 pub mod policy;
 pub mod soft404;
+pub mod soft404_eval;
 pub mod template;
 pub mod validate;
 
