@@ -128,6 +128,13 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> DbResult<()> {
 
 // --- refresh tokens -------------------------------------------------------
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RotateRefreshOutcome {
+    Rotated { user_id: String },
+    InvalidOrExpired,
+    ReuseDetected,
+}
+
 pub async fn insert_refresh_token(
     pool: &SqlitePool,
     id: &str,
@@ -136,12 +143,13 @@ pub async fn insert_refresh_token(
     expires_at: &str,
 ) -> DbResult<()> {
     sqlx::query(
-        "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, expires_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )
     .bind(id)
     .bind(user_id)
     .bind(token_hash)
+    .bind(id)
     .bind(expires_at)
     .bind(now())
     .execute(pool)
@@ -149,13 +157,13 @@ pub async fn insert_refresh_token(
     Ok(())
 }
 
-/// Returns the token row when valid (exists, not expired).
+/// Returns the token row when valid (exists, unconsumed, not expired).
 pub async fn find_refresh_token(
     pool: &SqlitePool,
     token_hash: &str,
 ) -> DbResult<Option<crate::models::RefreshTokenRow>> {
     let row = sqlx::query_as::<_, crate::models::RefreshTokenRow>(
-        "SELECT * FROM refresh_tokens WHERE token_hash = ?1",
+        "SELECT * FROM refresh_tokens WHERE token_hash = ?1 AND consumed_at IS NULL",
     )
     .bind(token_hash)
     .fetch_optional(pool)
@@ -166,11 +174,130 @@ pub async fn find_refresh_token(
     }
 }
 
+/// Atomically rotate a refresh token inside a `BEGIN IMMEDIATE` transaction.
+/// If an already-consumed token is presented, the entire token family is
+/// revoked inside the transaction (reuse detection) before returning
+/// `RotateRefreshOutcome::ReuseDetected`.
+pub async fn rotate_refresh_token(
+    pool: &SqlitePool,
+    old_token_hash: &str,
+    new_id: &str,
+    new_token_hash: &str,
+    new_expires_at: &str,
+) -> DbResult<RotateRefreshOutcome> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query_as::<_, crate::models::RefreshTokenRow>(
+        "SELECT * FROM refresh_tokens WHERE token_hash = ?1",
+    )
+    .bind(old_token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(row) = row else {
+        tx.commit().await?;
+        return Ok(RotateRefreshOutcome::InvalidOrExpired);
+    };
+
+    if row.consumed_at.is_some() {
+        if let Some(family_id) = row.family_id.as_deref() {
+            sqlx::query("DELETE FROM refresh_tokens WHERE family_id = ?1")
+                .bind(family_id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM refresh_tokens WHERE user_id = ?1")
+                .bind(&row.user_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        return Ok(RotateRefreshOutcome::ReuseDetected);
+    }
+
+    let ts = now();
+    if row.expires_at <= ts {
+        sqlx::query("DELETE FROM refresh_tokens WHERE id = ?1")
+            .bind(&row.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(RotateRefreshOutcome::InvalidOrExpired);
+    }
+
+    let user_exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?1")
+        .bind(&row.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if user_exists.is_none() {
+        tx.commit().await?;
+        return Ok(RotateRefreshOutcome::InvalidOrExpired);
+    }
+
+    let updated = sqlx::query(
+        "UPDATE refresh_tokens SET consumed_at = ?1 WHERE id = ?2 AND consumed_at IS NULL",
+    )
+    .bind(&ts)
+    .bind(&row.id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(RotateRefreshOutcome::InvalidOrExpired);
+    }
+
+    let family_id = row.family_id.unwrap_or_else(|| row.id.clone());
+    sqlx::query(
+        "INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, expires_at, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(new_id)
+    .bind(&row.user_id)
+    .bind(new_token_hash)
+    .bind(&family_id)
+    .bind(new_expires_at)
+    .bind(&ts)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(RotateRefreshOutcome::Rotated {
+        user_id: row.user_id,
+    })
+}
+
 pub async fn delete_refresh_token(pool: &SqlitePool, token_hash: &str) -> DbResult<()> {
     sqlx::query("DELETE FROM refresh_tokens WHERE token_hash = ?1")
         .bind(token_hash)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// Revoke all tokens belonging to the same refresh family as `token_hash`
+/// (fallback to deleting just `token_hash` if `family_id` is NULL).
+pub async fn delete_refresh_family_by_hash(pool: &SqlitePool, token_hash: &str) -> DbResult<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let family_id: Option<Option<String>> =
+        sqlx::query_scalar("SELECT family_id FROM refresh_tokens WHERE token_hash = ?1")
+            .bind(token_hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match family_id {
+        Some(Some(fid)) => {
+            sqlx::query("DELETE FROM refresh_tokens WHERE family_id = ?1")
+                .bind(&fid)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Some(None) => {
+            sqlx::query("DELETE FROM refresh_tokens WHERE token_hash = ?1")
+                .bind(token_hash)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {}
+    }
+    tx.commit().await?;
     Ok(())
 }
 

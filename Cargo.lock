@@ -2927,14 +2927,17 @@ name = "secuscan-worker"
 version = "4.11.0"
 dependencies = [
  "chrono",
+ "secuscan-api",
  "secuscan-core",
  "secuscan-db",
  "secuscan-exec",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

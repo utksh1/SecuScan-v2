@@ -6,7 +6,7 @@ use crate::auth::{
 };
 use crate::error::{ApiError, ApiResult};
 use crate::state::SharedState;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Json;
 use axum_extra::extract::cookie::{Cookie, SameSite};
@@ -14,7 +14,8 @@ use secuscan_db::repo;
 use secuscan_db::sha256_hex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn router() -> axum::Router<SharedState> {
@@ -59,19 +60,22 @@ impl UserDto {
 
 // --- brute-force protection -------------------------------------------------
 
-fn login_limiter() -> &'static Mutex<HashMap<String, VecDeque<Instant>>> {
-    static LIMITER: std::sync::OnceLock<Mutex<HashMap<String, VecDeque<Instant>>>> =
-        std::sync::OnceLock::new();
-    LIMITER.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_ATTEMPTS: usize = 30;
+const MAX_LOGIN_BUCKETS: usize = 10_000;
 
-fn check_login_rate(key: &str) -> ApiResult<()> {
-    let mut map = login_limiter().lock().expect("login limiter");
-    let q = map.entry(key.to_string()).or_default();
-    let now = Instant::now();
+#[derive(Default)]
+struct LoginBuckets {
+    map: HashMap<String, VecDeque<Instant>>,
+    checks: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct LoginLimiter {
+    inner: Arc<Mutex<LoginBuckets>>,
+}
+
+fn prune_queue(q: &mut VecDeque<Instant>, now: Instant) {
     while let Some(front) = q.front() {
         if now.duration_since(*front) >= LOGIN_WINDOW {
             q.pop_front();
@@ -79,36 +83,91 @@ fn check_login_rate(key: &str) -> ApiResult<()> {
             break;
         }
     }
-    if q.len() >= LOGIN_MAX_ATTEMPTS {
-        return Err(ApiError::TooManyRequests(
-            "too many login attempts — wait a minute and retry".into(),
-        ));
-    }
-    q.push_back(now);
-    Ok(())
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "local".to_string())
+fn prune_login_buckets(map: &mut HashMap<String, VecDeque<Instant>>, now: Instant) {
+    map.retain(|_, q| {
+        prune_queue(q, now);
+        !q.is_empty()
+    });
+}
+
+impl LoginLimiter {
+    pub fn check(&self, ip: &str, email: &str) -> ApiResult<()> {
+        let now = Instant::now();
+        let mut state = self.inner.lock().expect("login limiter");
+        state.checks += 1;
+        if state.checks.is_multiple_of(256) || state.map.len() >= MAX_LOGIN_BUCKETS {
+            prune_login_buckets(&mut state.map, now);
+        }
+
+        let ip_key = format!("ip:{ip}");
+        let email_norm = email.trim().to_ascii_lowercase();
+        let email_key = format!("email:{}", sha256_hex(&email_norm));
+
+        if let Some(q) = state.map.get_mut(&ip_key) {
+            prune_queue(q, now);
+            if q.len() >= LOGIN_MAX_ATTEMPTS {
+                return Err(ApiError::TooManyRequests(
+                    "too many login attempts — wait a minute and retry".into(),
+                ));
+            }
+            if q.is_empty() {
+                state.map.remove(&ip_key);
+            }
+        }
+        if let Some(q) = state.map.get_mut(&email_key) {
+            prune_queue(q, now);
+            if q.len() >= LOGIN_MAX_ATTEMPTS {
+                return Err(ApiError::TooManyRequests(
+                    "too many login attempts — wait a minute and retry".into(),
+                ));
+            }
+            if q.is_empty() {
+                state.map.remove(&email_key);
+            }
+        }
+
+        let needed = usize::from(!state.map.contains_key(&ip_key))
+            + usize::from(!state.map.contains_key(&email_key));
+        if state.map.len() + needed > MAX_LOGIN_BUCKETS {
+            prune_login_buckets(&mut state.map, now);
+            while state.map.len() + needed > MAX_LOGIN_BUCKETS {
+                let victim = state
+                    .map
+                    .iter()
+                    .filter(|(k, _)| *k != &ip_key && *k != &email_key)
+                    .min_by_key(|(_, q)| q.back().copied())
+                    .map(|(k, _)| k.clone());
+                match victim {
+                    Some(k) => {
+                        state.map.remove(&k);
+                    }
+                    None => break,
+                }
+            }
+        }
+
+        state.map.entry(ip_key).or_default().push_back(now);
+        state.map.entry(email_key).or_default().push_back(now);
+        Ok(())
+    }
 }
 
 // --- handlers ----------------------------------------------------------------
 
 async fn login(
     State(state): State<SharedState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
-    check_login_rate(&format!(
-        "{}|{}",
-        client_ip(&headers),
-        req.email.to_ascii_lowercase()
-    ))?;
+    let ip = crate::rate_limit::extract_client_ip(
+        &headers,
+        peer.as_ref().map(|c| &c.0),
+        state.config.trust_proxy,
+    );
+    state.login_limiter.check(&ip, &req.email)?;
     // Constant-ish time: verify against a dummy hash when the user is
     // unknown, so response timing does not reveal account existence.
     const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$YXNhbHQxc2FsdDEyc2FsdA$P13Xq8bX0ZGHGkMZYyYqXlOjSOnDZpS1LzIMiIpEymM";
@@ -164,25 +223,33 @@ async fn refresh(
     let raw = extract_refresh_cookie(&headers)
         .ok_or_else(|| ApiError::Unauthorized("missing refresh cookie".into()))?;
     let hash = sha256_hex(&raw);
-    let stored = repo::users::find_refresh_token(&state.db, &hash)
-        .await?
-        .ok_or_else(|| ApiError::Unauthorized("invalid or expired refresh token".into()))?;
-    let user = repo::users::find_by_id(&state.db, &stored.user_id)
+    let new_refresh = new_refresh_token();
+    let new_hash = sha256_hex(&new_refresh);
+    let new_id = secuscan_db::new_id();
+    let new_expires = refresh_expiry_iso();
+
+    let user_id =
+        match repo::users::rotate_refresh_token(&state.db, &hash, &new_id, &new_hash, &new_expires)
+            .await?
+        {
+            repo::users::RotateRefreshOutcome::Rotated { user_id } => user_id,
+            repo::users::RotateRefreshOutcome::ReuseDetected => {
+                tracing::warn!("refresh token reuse detected; revoked token family");
+                return Err(ApiError::Unauthorized(
+                    "invalid or expired refresh token".into(),
+                ));
+            }
+            repo::users::RotateRefreshOutcome::InvalidOrExpired => {
+                return Err(ApiError::Unauthorized(
+                    "invalid or expired refresh token".into(),
+                ));
+            }
+        };
+
+    let user = repo::users::find_by_id(&state.db, &user_id)
         .await?
         .ok_or_else(|| ApiError::Unauthorized("user no longer exists".into()))?;
-
-    // Rotation: invalidate the presented token, issue a fresh pair.
-    repo::users::delete_refresh_token(&state.db, &hash).await?;
     let access = issue_access_token(&state.config.jwt_secret, &user.id, &user.role)?;
-    let new_refresh = new_refresh_token();
-    repo::users::insert_refresh_token(
-        &state.db,
-        &secuscan_db::new_id(),
-        &user.id,
-        &sha256_hex(&new_refresh),
-        &refresh_expiry_iso(),
-    )
-    .await?;
 
     let cookie = Cookie::build((REFRESH_COOKIE, new_refresh))
         .path("/")
@@ -222,7 +289,7 @@ fn extract_refresh_cookie(headers: &HeaderMap) -> Option<String> {
 
 async fn logout(State(state): State<SharedState>, headers: HeaderMap) -> ApiResult<StatusCode> {
     if let Some(raw) = extract_refresh_cookie(&headers) {
-        repo::users::delete_refresh_token(&state.db, &sha256_hex(&raw)).await?;
+        repo::users::delete_refresh_family_by_hash(&state.db, &sha256_hex(&raw)).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -363,4 +430,87 @@ async fn change_password(
     // Revoke all sessions: the password that minted them is no longer valid.
     repo::users::delete_all_refresh_tokens_for_user(&state.db, &user.id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_limiter_prunes_expired_entries() {
+        let base = Instant::now();
+        let mut map: HashMap<String, VecDeque<Instant>> = HashMap::new();
+        let mut expired_q = VecDeque::new();
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            expired_q.push_back(base);
+        }
+        let mut fresh_q = VecDeque::new();
+        fresh_q.push_back(base + Duration::from_secs(30));
+        map.insert("ip:192.0.2.1".to_string(), expired_q);
+        map.insert("ip:192.0.2.2".to_string(), fresh_q);
+
+        prune_login_buckets(&mut map, base + LOGIN_WINDOW);
+        assert!(!map.contains_key("ip:192.0.2.1"));
+        assert!(map.contains_key("ip:192.0.2.2"));
+
+        prune_login_buckets(&mut map, base + LOGIN_WINDOW + Duration::from_secs(30));
+        assert!(map.is_empty());
+
+        // Exercise LoginLimiter::check periodic pruning and expired-throttle recovery.
+        if let Some(stale) = Instant::now().checked_sub(LOGIN_WINDOW + Duration::from_secs(5)) {
+            let limiter = LoginLimiter::default();
+            {
+                let mut state = limiter.inner.lock().unwrap();
+                state.checks = 255;
+                let mut q = VecDeque::new();
+                for _ in 0..LOGIN_MAX_ATTEMPTS {
+                    q.push_back(stale);
+                }
+                state.map.insert("ip:198.51.100.77".to_string(), q);
+                let mut orphan_q = VecDeque::new();
+                orphan_q.push_back(stale);
+                state.map.insert("ip:198.51.100.88".to_string(), orphan_q);
+            }
+            // The 256th check triggers prune_login_buckets before checking, unblocking
+            // 198.51.100.77 and dropping the expired orphan 198.51.100.88 bucket.
+            assert!(limiter.check("198.51.100.77", "ok@test.local").is_ok());
+            let state = limiter.inner.lock().unwrap();
+            assert!(!state.map.contains_key("ip:198.51.100.88"));
+            assert_eq!(
+                state.map.get("ip:198.51.100.77").map(VecDeque::len),
+                Some(1)
+            );
+        }
+    }
+
+    #[test]
+    fn login_limiter_respects_max_login_buckets_cap() {
+        let limiter = LoginLimiter::default();
+
+        // Exhaust one IP bucket at LOGIN_MAX_ATTEMPTS first.
+        for i in 0..LOGIN_MAX_ATTEMPTS {
+            assert!(limiter
+                .check("203.0.113.5", &format!("throttled-{i}@test.local"))
+                .is_ok());
+        }
+        assert!(matches!(
+            limiter.check("203.0.113.5", "extra@test.local"),
+            Err(ApiError::TooManyRequests(_))
+        ));
+
+        // Insert > MAX_LOGIN_BUCKETS / 2 distinct (ip, email) pairs (each inserts 2 keys),
+        // overflowing MAX_LOGIN_BUCKETS (10_000) and exercising eviction.
+        for i in 0..(MAX_LOGIN_BUCKETS / 2 + 50) {
+            let ip = format!("10.{}.{}.{}", (i >> 16) & 0xff, (i >> 8) & 0xff, i & 0xff);
+            let email = format!("user{i}@example.test");
+            assert!(limiter.check(&ip, &email).is_ok());
+        }
+
+        let state = limiter.inner.lock().unwrap();
+        assert!(
+            state.map.len() <= MAX_LOGIN_BUCKETS,
+            "map exceeded MAX_LOGIN_BUCKETS: {}",
+            state.map.len()
+        );
+    }
 }

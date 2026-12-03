@@ -141,6 +141,7 @@ async fn main() {
     }
     let state = Arc::new(AppState {
         rate_limiter: secuscan_api::rate_limit::RateLimiter::from_env(),
+        login_limiter: Default::default(),
         db,
         config: config.clone(),
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
@@ -207,10 +208,13 @@ async fn main() {
         env!("CARGO_PKG_VERSION"),
         config.addr
     );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("server error");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("server error");
 }
 
 async fn shutdown_signal() {

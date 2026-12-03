@@ -15,6 +15,8 @@ pub struct AppState {
     pub tasks: Arc<TaskManager>,
     /// Per-identity API rate limiter (Max-Parity Sprint 1.3, task 3.7).
     pub rate_limiter: crate::rate_limit::RateLimiter,
+    /// Per-instance login brute-force limiter (per-IP + per-email).
+    pub login_limiter: crate::routes::auth::LoginLimiter,
 }
 
 pub type SharedState = Arc<AppState>;

@@ -49,6 +49,9 @@ pub struct Config {
     /// callback URLs handed to targets are built from it. When unset, tools
     /// that need callbacks fail loudly instead of emitting dead URLs.
     pub public_url: Option<String>,
+    /// Trust `X-Forwarded-For` from an upstream reverse proxy when determining
+    /// client IP for rate limiting. Off by default to prevent header spoofing.
+    pub trust_proxy: bool,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -214,6 +217,7 @@ impl Config {
                 .ok()
                 .map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| !s.is_empty()),
+            trust_proxy: env_or("SECUSCAN_TRUST_PROXY", "false") == "true",
         })
     }
 }

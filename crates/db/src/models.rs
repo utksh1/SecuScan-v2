@@ -60,7 +60,9 @@ pub struct RefreshTokenRow {
     pub id: String,
     pub user_id: String,
     pub token_hash: String,
+    pub family_id: Option<String>,
     pub expires_at: String,
+    pub consumed_at: Option<String>,
     pub created_at: String,
 }
 

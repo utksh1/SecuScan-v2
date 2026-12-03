@@ -80,10 +80,21 @@ async fn create_with_scope(
     Ok(CreatedApiKey { row, raw })
 }
 
-/// Resolve a raw API key to its owner. Marks `last_used_at` (best effort).
+/// Resolve a raw API key to its owner. Marks `last_used_at` (throttled to
+/// once every 60 seconds to avoid write contention on every request).
 /// Expired keys (Sprint 1.3) verify as rejected and get their `revoked_at`
 /// stamped on first sight so the listing reflects the real state.
 pub async fn verify(pool: &SqlitePool, raw: &str) -> DbResult<Option<ApiKeyRow>> {
+    let Some(suffix) = raw
+        .strip_prefix("scsk_")
+        .or_else(|| raw.strip_prefix("scmcp_"))
+    else {
+        return Ok(None);
+    };
+    if suffix.is_empty() || raw.len() > 128 {
+        return Ok(None);
+    }
+
     let hash = sha256_hex(raw);
     let mut row = sqlx::query_as::<_, ApiKeyRow>(
         "SELECT * FROM api_keys WHERE key_hash = ?1 AND revoked_at IS NULL",
@@ -109,13 +120,25 @@ pub async fn verify(pool: &SqlitePool, raw: &str) -> DbResult<Option<ApiKeyRow>>
         }
     }
     if let Some(r) = row.as_mut() {
-        let ts = now();
-        let _ = sqlx::query("UPDATE api_keys SET last_used_at = ?1 WHERE key_hash = ?2")
-            .bind(&ts)
-            .bind(&hash)
-            .execute(pool)
-            .await;
-        r.last_used_at = Some(ts);
+        let should_update = match r.last_used_at.as_deref() {
+            None => true,
+            Some(prev) => match chrono::DateTime::parse_from_rfc3339(prev) {
+                Ok(dt) => {
+                    chrono::Utc::now().signed_duration_since(dt.with_timezone(&chrono::Utc))
+                        >= chrono::Duration::seconds(60)
+                }
+                Err(_) => true,
+            },
+        };
+        if should_update {
+            let ts = now();
+            let _ = sqlx::query("UPDATE api_keys SET last_used_at = ?1 WHERE key_hash = ?2")
+                .bind(&ts)
+                .bind(&hash)
+                .execute(pool)
+                .await;
+            r.last_used_at = Some(ts);
+        }
     }
     Ok(row)
 }

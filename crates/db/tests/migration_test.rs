@@ -113,3 +113,136 @@ async fn migrations_apply_and_basic_repo_calls_work() {
     assert_eq!(b.org_name, "Acme Corp");
     assert_eq!(b.primary_color, "FF8800");
 }
+
+#[tokio::test]
+async fn migration_0019_deduplicates_null_workspace_groups_and_fp_memory() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("legacy.db");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let opts = url
+        .parse::<SqliteConnectOptions>()
+        .unwrap()
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+
+    // Apply only pre-0019 migrations so we can seed duplicate NULL-workspace rows.
+    let migrator = sqlx::migrate!("./migrations");
+    for m in migrator.iter().filter(|m| m.version < 19) {
+        sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+    }
+
+    let user = repo::users::create(&pool, "mig@example.com", "Mig", "hash", "admin")
+        .await
+        .unwrap();
+    let task = repo::tasks::create(
+        &pool,
+        repo::tasks::NewTask {
+            user_id: &user.id,
+            plugin_id: "sevtest",
+            plugin_name: "Sevtest",
+            target: Some("example.test"),
+            inputs_json: "{}",
+            options_json: "{}",
+            workflow_run_id: None,
+            workspace_id: None,
+            schedule_id: None,
+            auth_profile_id: None,
+            oob_marker: None,
+            vpn_profile_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Seed two duplicate personal-scope finding_groups and two findings pointing to them.
+    sqlx::query(
+        "INSERT INTO finding_groups (id, workspace_id, plugin_id, title_norm, target_fingerprint, created_at) \
+         VALUES ('g1', NULL, 'sevtest', 'high issue', 'example.test', '2026-01-01T00:00:00Z'), \
+                ('g2', NULL, 'sevtest', 'high issue', 'example.test', '2026-01-02T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO findings (id, task_id, plugin_id, severity, kind, analyst_status, category, title, created_at, group_id) \
+         VALUES ('f1', ?1, 'sevtest', 'high', 'observation', 'new', 'Test', 'High issue', '2026-01-01T00:00:00Z', 'g1'), \
+                ('f2', ?1, 'sevtest', 'high', 'observation', 'new', 'Test', 'High issue', '2026-01-02T00:00:00Z', 'g2')",
+    )
+    .bind(&task.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Seed two duplicate personal-scope fp_memory rows (older vs newer).
+    sqlx::query(
+        "INSERT INTO fp_memory (id, workspace_id, plugin_id, title_norm, target_fingerprint, decided_by, decided_at, reason) \
+         VALUES ('fp_old', NULL, 'sevtest', 'high issue', 'example.test', ?1, '2026-01-01T00:00:00Z', 'old'), \
+                ('fp_new', NULL, 'sevtest', 'high issue', 'example.test', ?1, '2026-01-05T00:00:00Z', 'latest')",
+    )
+    .bind(&user.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Now run migrations 0019+
+    for m in migrator.iter().filter(|m| m.version >= 19) {
+        sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+    }
+
+    let group_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM finding_groups")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(group_count, 1, "duplicate personal-scope group removed");
+
+    let f1_group: Option<String> =
+        sqlx::query_scalar("SELECT group_id FROM findings WHERE id = 'f1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let f2_group: Option<String> =
+        sqlx::query_scalar("SELECT group_id FROM findings WHERE id = 'f2'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(f1_group.as_deref(), Some("g1"));
+    assert_eq!(
+        f2_group.as_deref(),
+        Some("g1"),
+        "finding re-pointed to surviving canonical group"
+    );
+
+    let fp_rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id, reason FROM fp_memory")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(fp_rows.len(), 1);
+    assert_eq!(fp_rows[0].0, "fp_new");
+    assert_eq!(fp_rows[0].1.as_deref(), Some("latest"));
+
+    // Personal-scope remember_false_positive updates in place rather than duplicating.
+    let updated = repo::finding_dedup::remember_false_positive(
+        &pool,
+        None,
+        "sevtest",
+        "  HIGH   issue ",
+        "example.test",
+        &user.id,
+        Some("overwritten"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.reason.as_deref(), Some("overwritten"));
+    let fp_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fp_memory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(fp_count, 1);
+}
