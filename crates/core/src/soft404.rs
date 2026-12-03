@@ -13,8 +13,10 @@
 //! not bytes), and a caller can always fall back to the old heuristic via
 //! [`is_likely_soft_404`] which delegates here.
 
+use serde::{Deserialize, Serialize};
+
 /// Extracted page features for classification.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Soft404Features {
     pub body_len: usize,
     pub word_count: usize,
@@ -31,7 +33,7 @@ pub struct Soft404Features {
 }
 
 /// Classification verdict.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Soft404Verdict {
     /// Probability (0.0–1.0) that the page is a soft 404.
     pub probability: f64,
@@ -40,7 +42,8 @@ pub struct Soft404Verdict {
     pub reasons: Vec<&'static str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Soft404Label {
     /// Soft 404 with high confidence — treat as noise.
     Hit,
@@ -131,8 +134,9 @@ pub fn extract_features(body: &str, requested_path: Option<&str>) -> Soft404Feat
     }
 }
 
-/// Classify features into a probability + label with the reasons.
-pub fn classify(f: &Soft404Features) -> Soft404Verdict {
+/// Compute raw linear logit `z`, human-readable reasons, and conflict flag
+/// from extracted page features without applying sigmoid or thresholds.
+pub fn score_features(f: &Soft404Features) -> (f64, Vec<&'static str>, bool) {
     // Prior: a probed discovery path on a real server most often lands on
     // a soft-404 (that is why the fuzzing noise problem exists), so the
     // bias is positive, not neutral.
@@ -202,16 +206,31 @@ pub fn classify(f: &Soft404Features) -> Soft404Verdict {
         reasons.push("requested path echoed");
     }
 
-    let probability = 1.0 / (1.0 + (-z).exp());
-
     // Conflict detection: strong content signal + strong error signal.
     let conflicting = f.requested_path_echo && f.title_error_hits > 0;
+    (z, reasons, conflicting)
+}
 
-    let label = if conflicting && (0.35..0.65).contains(&probability) {
+/// Classify features with explicit Platt calibration (`scale_a * z + bias_b`)
+/// and decision thresholds.
+pub fn classify_with_calibration(
+    f: &Soft404Features,
+    scale_a: f64,
+    bias_b: f64,
+    hit_threshold: f64,
+    partial_threshold: f64,
+    conflict_low: f64,
+    conflict_high: f64,
+) -> Soft404Verdict {
+    let (z, reasons, conflicting) = score_features(f);
+    let calibrated_z = scale_a * z + bias_b;
+    let probability = 1.0 / (1.0 + (-calibrated_z).exp());
+
+    let label = if conflicting && (conflict_low..conflict_high).contains(&probability) {
         Soft404Label::Inconclusive
-    } else if probability >= 0.85 {
+    } else if probability >= hit_threshold {
         Soft404Label::Hit
-    } else if probability >= 0.45 {
+    } else if probability >= partial_threshold {
         Soft404Label::Partial
     } else {
         Soft404Label::Miss
@@ -222,6 +241,17 @@ pub fn classify(f: &Soft404Features) -> Soft404Verdict {
         label,
         reasons,
     }
+}
+
+/// Classify features into a probability + label with the reasons.
+pub fn classify(f: &Soft404Features) -> Soft404Verdict {
+    classify_with_calibration(f, 1.0, 0.0, 0.85, 0.45, 0.35, 0.65)
+}
+
+/// Deterministic legacy keyword/size baseline heuristic for benchmark
+/// comparison on feature vectors (even without raw `fixture_body`).
+pub fn legacy_is_soft_404(f: &Soft404Features) -> bool {
+    f.body_len < 4096 && (f.title_error_hits > 0 || f.body_error_hits > 0)
 }
 
 /// Classify a body directly, using the requested path for the echo check.

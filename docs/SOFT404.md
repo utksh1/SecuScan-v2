@@ -133,3 +133,83 @@ node scripts/soft404_dataset.mjs \
   --format jsonl \
   --out /tmp/soft404_corpus.jsonl
 ```
+
+---
+
+## 6. Holdout Evaluation Protocol (`#44`)
+
+`crates/core/src/soft404_eval.rs` and `secuscan soft404-eval` implement deterministic, leakage-free evaluation against `#43`'s `schema_version: "1.0"` manifests.
+
+### Tracked Manifest (`fixtures/soft404/manifest.json`)
+- Stored under `fixtures/soft404/manifest.json` (git-tracked, **never** under gitignored `data/`).
+- Contains only synthetic, manually reviewed fixtures with zero real secrets, cookies, or customer data.
+- Every row includes `#43` provenance + `#44` evaluation metadata:
+  - `source_domain` (bare host/domain)
+  - `split` (`"train"`, `"val"`, or `"holdout"`)
+  - `capture_date` (`YYYY-MM-DD`)
+  - `content_hash` (`sha256:<hex>` matching `fixture_body`)
+  - `feature_version` (`"1.0"`)
+  - `reviewer` and `label_rationale`
+  - `fixture_body` + precomputed `features` (verified for exact parity with `secuscan_core::soft404::extract_features`).
+
+---
+
+## 7. Manual Labeling Guidance
+
+When reviewing rows for `fixtures/soft404/manifest.json` (`needs_review: false`):
+
+| Label | Definition | Positive Examples | Negative / Counter-Examples |
+| --- | --- | --- | --- |
+| **`hit`** | High-confidence missing/error page (noise; suppress during discovery). | Branded 200-OK error pages, default nginx/Apache/WordPress 404 templates, minimal `"404 Not Found"` bodies, redirects landing on a 404 template, reviewed genuine HTTP 404 templates. | Auth walls, SPA root shells, search results echoing the requested path. |
+| **`miss`** | Genuine application or content endpoint (keep finding). | Full documentation/news articles, SPA shells (`<div id="root">` + script bundles), login walls (`<form>` + sign-in prompt), short JSON status/health endpoints, redirects to canonical landing/login pages, search pages echoing the queried segment. | Thin error blurbs with no content or echoed query. |
+| **`partial`** | Ambiguous signal requiring caution (demote to `Info` in discovery). | Sparse empty category/tag/upcoming-release pages, generic `"something went wrong"` widget notices without an explicit 404 title. | Clear 404 error pages (`hit`) or substantive content (`miss`). |
+| **`inconclusive`** | Conflicting strong signals or collection failure (never treated as `miss`). | Pages whose `<title>` contains an error keyword while the body echoes the requested path with real item matches; any row with `error_kind != null` or `body_truncated: true`. | Unambiguous `hit` or `miss` pages. |
+
+Ambiguous rows require manual review (`label_rationale` documenting the tie-breaker) before setting `needs_review: false`.
+
+---
+
+## 8. Domain-Disjoint Split Rules
+
+To prevent template memorization and domain leakage across splits:
+1. `source_domain` is normalized to a registrable domain (lowercased ASCII, stripped port and trailing dot, collapsed via eTLD+1).
+2. `validate_domain_disjointness` programmatically enforces **zero domain overlap** across `train`, `val`, and `holdout` — including parent/subdomain hierarchies (for example, `api.example.com` in `train` and `example.com` or `www.example.com` in `holdout` is rejected with `DomainOverlap`).
+3. `holdout` is frozen and **never** inspected by calibration or threshold selection (`fit_calibration_strict` raises `SplitLeakage` if any non-`val` row is passed).
+
+---
+
+## 9. Validation-Only Calibration & Threshold Selection
+
+- **Calibration method (`platt_val_only`):** Fits two Platt logit-scaling parameters `(scale_a, bias_b)` on `Split::Val` rows (`Hit = 1.0`, `Miss = 0.0`) via 600 steps of deterministic L2-regularized gradient descent (`lr = 0.05`, `reg = 0.05` around identity `(1.0, 0.0)`), mapping raw linear logit `z` from `score_features` to `p_cal = sigmoid(scale_a * z + bias_b)`.
+- **Threshold selection:** Searches `hit_threshold in [0.55..0.90]` and `partial_threshold in [0.30..0.55]` (`partial_threshold <= hit_threshold - 0.15`) on `Split::Val` to maximize `0.65 * binary_hit_f1 + 0.35 * four_class_accuracy` (tie-breaking toward default `0.85 / 0.45`).
+- **Calibration metrics:** Reports Brier score and 10-bin Expected Calibration Error (`ece`) on the evaluated split for `hit` vs non-`hit`.
+- Pass `--no-calibrate` to evaluate uncalibrated default weights (`scale_a = 1.0, bias_b = 0.0, hit_threshold = 0.85, partial_threshold = 0.45`) for direct comparison.
+
+---
+
+## 10. Baseline Comparison & Reproducible CLI Gate
+
+`soft404-eval` evaluates both the logistic classifier and the deterministic legacy baseline (`secuscan_core::soft404::legacy_is_soft_404`: `body_len < 4096 && (title_error_hits > 0 || body_error_hits > 0)`) on the exact same frozen `holdout` rows.
+
+Reproduce the holdout JSON report locally or in CI:
+```bash
+cargo run -q -p secuscan-cli --locked -- soft404-eval --dataset fixtures/soft404/manifest.json
+```
+
+Export deterministic JSON + CSV artifacts and enforce explicit binary Hit release-gate bounds:
+```bash
+cargo run -q -p secuscan-cli --locked -- soft404-eval \
+  --dataset fixtures/soft404/manifest.json \
+  --split holdout \
+  --format csv \
+  --out-json /tmp/soft404_holdout_report.json \
+  --out-csv /tmp/soft404_holdout_report.csv \
+  --min-hit-f1 0.80 \
+  --min-hit-precision 0.70 \
+  --max-hit-fpr 0.25
+```
+
+Run the Rust evaluation & regression test suite:
+```bash
+cargo test -p secuscan-core --locked --test soft404_eval
+```
