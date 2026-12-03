@@ -482,6 +482,8 @@ mod tests {
         let config = std::sync::Arc::new(crate::config::Config {
             addr: "127.0.0.1:0".parse().unwrap(),
             db_url,
+            db_max_connections: 5,
+            db_busy_timeout_ms: 5000,
             jwt_secret: "rate-limit-test-secret".to_string(),
             plugins_dir: plugins_dir.clone(),
             frontend_dir: dir.join("frontend"),

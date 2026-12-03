@@ -626,6 +626,286 @@ async fn recorder(
     .await;
 }
 
+const RECORDER_MAX_BATCH: usize = 64;
+
+struct PendingEvent {
+    task_key: String,
+    ts: String,
+    level: &'static str,
+    event_type: &'static str,
+    payload_json: String,
+    seq: u64,
+}
+
+async fn persist_single_event_with_fallback(
+    item: PendingEvent,
+    pool: &SqlitePool,
+    broadcast: &broadcast::Sender<SseFrame>,
+    metrics: &Metrics,
+    persisted: &mut HashMap<String, TaskPersistState>,
+) {
+    let start = std::time::Instant::now();
+    let res = repo::misc::insert_event_seq(
+        pool,
+        &repo::misc::NewTaskEventSeq {
+            task_id: &item.task_key,
+            ts: &item.ts,
+            level: item.level,
+            payload_json: &item.payload_json,
+            seq: Some(item.seq as i64),
+        },
+    )
+    .await;
+    let elapsed = start.elapsed();
+    match res {
+        Ok(id) => {
+            persisted.entry(item.task_key.clone()).or_default().count += 1;
+            metrics.record_event_persisted(1, elapsed);
+            let _ = broadcast.send(SseFrame {
+                task_id: item.task_key,
+                db_id: Some(id),
+                seq: item.seq,
+                persisted: true,
+                ts: item.ts,
+                payload_json: item.payload_json,
+            });
+        }
+        Err(e) => {
+            metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+            tracing::error!(
+                task_id = %item.task_key,
+                seq = item.seq,
+                event_type = item.event_type,
+                stage = "persist",
+                error = %redact_secrets(&e.to_string()),
+                "failed to persist task event; broadcasting live-only"
+            );
+            let _ = broadcast.send(SseFrame {
+                task_id: item.task_key,
+                db_id: None,
+                seq: item.seq,
+                persisted: false,
+                ts: item.ts,
+                payload_json: item.payload_json,
+            });
+        }
+    }
+}
+
+async fn flush_pending_events(
+    pending: &mut Vec<PendingEvent>,
+    pool: &SqlitePool,
+    broadcast: &broadcast::Sender<SseFrame>,
+    metrics: &Metrics,
+    persisted: &mut HashMap<String, TaskPersistState>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let items = std::mem::take(pending);
+    if items.len() == 1 {
+        let item = items.into_iter().next().expect("len == 1");
+        persist_single_event_with_fallback(item, pool, broadcast, metrics, persisted).await;
+        return;
+    }
+
+    let start = std::time::Instant::now();
+    let rows: Vec<repo::misc::NewTaskEventSeq<'_>> = items
+        .iter()
+        .map(|item| repo::misc::NewTaskEventSeq {
+            task_id: &item.task_key,
+            ts: &item.ts,
+            level: item.level,
+            payload_json: &item.payload_json,
+            seq: Some(item.seq as i64),
+        })
+        .collect();
+    let res = repo::misc::insert_events_seq(pool, &rows).await;
+    let elapsed = start.elapsed();
+
+    match res {
+        Ok(ids) => {
+            metrics.record_event_persisted(ids.len() as u64, elapsed);
+            for (item, id) in items.into_iter().zip(ids) {
+                persisted.entry(item.task_key.clone()).or_default().count += 1;
+                let _ = broadcast.send(SseFrame {
+                    task_id: item.task_key,
+                    db_id: Some(id),
+                    seq: item.seq,
+                    persisted: true,
+                    ts: item.ts,
+                    payload_json: item.payload_json,
+                });
+            }
+        }
+        Err(e) if is_sqlite_busy(&e) => {
+            metrics.record_event_persist_error(true, elapsed);
+            let redacted = redact_secrets(&e.to_string());
+            for item in items {
+                tracing::error!(
+                    task_id = %item.task_key,
+                    seq = item.seq,
+                    event_type = item.event_type,
+                    stage = "persist",
+                    error = %redacted,
+                    "failed to persist task event batch; broadcasting live-only"
+                );
+                let _ = broadcast.send(SseFrame {
+                    task_id: item.task_key,
+                    db_id: None,
+                    seq: item.seq,
+                    persisted: false,
+                    ts: item.ts,
+                    payload_json: item.payload_json,
+                });
+            }
+        }
+        Err(_) => {
+            // Non-busy batch failure (e.g., FK error on a deleted task): fall back
+            // per-event so valid sibling tasks in the same batch still persist.
+            for item in items {
+                persist_single_event_with_fallback(item, pool, broadcast, metrics, persisted).await;
+            }
+        }
+    }
+}
+
+async fn persist_finished_event(
+    item: PendingEvent,
+    pool: &SqlitePool,
+    broadcast: &broadcast::Sender<SseFrame>,
+    metrics: &Metrics,
+) {
+    let start = std::time::Instant::now();
+    let res = repo::misc::insert_event_seq(
+        pool,
+        &repo::misc::NewTaskEventSeq {
+            task_id: &item.task_key,
+            ts: &item.ts,
+            level: item.level,
+            payload_json: &item.payload_json,
+            seq: Some(item.seq as i64),
+        },
+    )
+    .await;
+    let elapsed = start.elapsed();
+    match res {
+        Ok(id) => {
+            metrics.record_event_persisted(1, elapsed);
+            let _ = broadcast.send(SseFrame {
+                task_id: item.task_key,
+                db_id: Some(id),
+                seq: item.seq,
+                persisted: true,
+                ts: item.ts,
+                payload_json: item.payload_json,
+            });
+        }
+        Err(e) => {
+            metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+            tracing::error!(
+                task_id = %item.task_key,
+                seq = item.seq,
+                event_type = item.event_type,
+                stage = "persist",
+                error = %redact_secrets(&e.to_string()),
+                "failed to persist finished task event; broadcasting live-only"
+            );
+            let _ = broadcast.send(SseFrame {
+                task_id: item.task_key,
+                db_id: None,
+                seq: item.seq,
+                persisted: false,
+                ts: item.ts,
+                payload_json: item.payload_json,
+            });
+        }
+    }
+}
+
+async fn emit_truncated_and_live_only(
+    item: PendingEvent,
+    cap: usize,
+    state: &mut TaskPersistState,
+    pool: &SqlitePool,
+    broadcast: &broadcast::Sender<SseFrame>,
+    metrics: &Metrics,
+) {
+    if !state.truncated_emitted {
+        state.truncated_emitted = true;
+        metrics.inc_truncated_tasks();
+        let trunc_event = TaskEvent::HistoryTruncated {
+            cap,
+            persisted_count: state.count,
+        };
+        let trunc_ts = secuscan_core::models::now_iso();
+        let trunc_level = event_level(&trunc_event);
+        let trunc_payload = serde_json::to_string(&trunc_event).unwrap_or_else(|_| "{}".into());
+        tracing::warn!(
+            task_id = %item.task_key,
+            event_type = "history_truncated",
+            stage = "persist",
+            cap,
+            persisted_count = state.count,
+            reason = "persisted_event_cap_reached",
+            "persisted event cap reached; truncating persisted history"
+        );
+        let start = std::time::Instant::now();
+        let res = repo::misc::insert_event_seq(
+            pool,
+            &repo::misc::NewTaskEventSeq {
+                task_id: &item.task_key,
+                ts: &trunc_ts,
+                level: trunc_level,
+                payload_json: &trunc_payload,
+                seq: None,
+            },
+        )
+        .await;
+        let elapsed = start.elapsed();
+        match res {
+            Ok(trunc_id) => {
+                metrics.record_event_persisted(1, elapsed);
+                let _ = broadcast.send(SseFrame {
+                    task_id: item.task_key.clone(),
+                    db_id: Some(trunc_id),
+                    seq: 0,
+                    persisted: true,
+                    ts: trunc_ts,
+                    payload_json: trunc_payload,
+                });
+            }
+            Err(e) => {
+                metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+                tracing::error!(
+                    task_id = %item.task_key,
+                    event_type = "history_truncated",
+                    stage = "persist",
+                    error = %redact_secrets(&e.to_string()),
+                    "failed to persist history_truncated marker"
+                );
+                let _ = broadcast.send(SseFrame {
+                    task_id: item.task_key.clone(),
+                    db_id: None,
+                    seq: 0,
+                    persisted: false,
+                    ts: trunc_ts,
+                    payload_json: trunc_payload,
+                });
+            }
+        }
+    }
+    // Cap reached: broadcast live-only without DB cursor id.
+    let _ = broadcast.send(SseFrame {
+        task_id: item.task_key,
+        db_id: None,
+        seq: item.seq,
+        persisted: false,
+        ts: item.ts,
+        payload_json: item.payload_json,
+    });
+}
+
 async fn recorder_with_cap(
     mut rx: mpsc::Receiver<EventEnvelope>,
     pool: SqlitePool,
@@ -636,188 +916,71 @@ async fn recorder_with_cap(
     let mut persisted: std::collections::HashMap<String, TaskPersistState> =
         std::collections::HashMap::new();
     let normal_cap = cap.saturating_sub(2);
+    let mut pending: Vec<PendingEvent> = Vec::with_capacity(RECORDER_MAX_BATCH);
 
-    while let Some(env) = rx.recv().await {
-        let payload_json = serde_json::to_string(&env.event).unwrap_or_else(|_| "{}".into());
-        let level = event_level(&env.event);
-        let event_type = event_type_name(&env.event);
-        let task_key = env.task_id.to_string();
-
-        if matches!(env.event, TaskEvent::Finished { .. }) {
-            let start = std::time::Instant::now();
-            let res = repo::misc::insert_event_seq(
-                &pool,
-                &repo::misc::NewTaskEventSeq {
-                    task_id: &task_key,
-                    ts: &env.ts,
-                    level,
-                    payload_json: &payload_json,
-                    seq: Some(env.seq as i64),
-                },
-            )
-            .await;
-            let elapsed = start.elapsed();
-            match res {
-                Ok(id) => {
-                    metrics.record_event_persisted(1, elapsed);
-                    let _ = broadcast.send(SseFrame {
-                        task_id: task_key.clone(),
-                        db_id: Some(id),
-                        seq: env.seq,
-                        persisted: true,
-                        ts: env.ts,
-                        payload_json,
-                    });
-                }
-                Err(e) => {
-                    metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
-                    tracing::error!(
-                        task_id = %task_key,
-                        seq = env.seq,
-                        event_type,
-                        stage = "persist",
-                        error = %redact_secrets(&e.to_string()),
-                        "failed to persist finished task event; broadcasting live-only"
-                    );
-                    let _ = broadcast.send(SseFrame {
-                        task_id: task_key.clone(),
-                        db_id: None,
-                        seq: env.seq,
-                        persisted: false,
-                        ts: env.ts,
-                        payload_json,
-                    });
-                }
+    while let Some(first) = rx.recv().await {
+        let mut ready = Vec::with_capacity(RECORDER_MAX_BATCH);
+        ready.push(first);
+        while ready.len() < RECORDER_MAX_BATCH {
+            match rx.try_recv() {
+                Ok(env) => ready.push(env),
+                Err(_) => break,
             }
-            // Drop per-task tracking AFTER handling Finished so the map stays bounded.
-            persisted.remove(&task_key);
-            continue;
         }
 
-        let state = persisted.entry(task_key.clone()).or_default();
-        if state.count < normal_cap {
-            let start = std::time::Instant::now();
-            let res = repo::misc::insert_event_seq(
-                &pool,
-                &repo::misc::NewTaskEventSeq {
-                    task_id: &task_key,
-                    ts: &env.ts,
-                    level,
-                    payload_json: &payload_json,
-                    seq: Some(env.seq as i64),
-                },
-            )
-            .await;
-            let elapsed = start.elapsed();
-            match res {
-                Ok(id) => {
-                    state.count += 1;
-                    metrics.record_event_persisted(1, elapsed);
-                    let _ = broadcast.send(SseFrame {
-                        task_id: task_key,
-                        db_id: Some(id),
-                        seq: env.seq,
-                        persisted: true,
-                        ts: env.ts,
-                        payload_json,
-                    });
-                }
-                Err(e) => {
-                    metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
-                    tracing::error!(
-                        task_id = %task_key,
-                        seq = env.seq,
-                        event_type,
-                        stage = "persist",
-                        error = %redact_secrets(&e.to_string()),
-                        "failed to persist task event; broadcasting live-only"
-                    );
-                    let _ = broadcast.send(SseFrame {
-                        task_id: task_key,
-                        db_id: None,
-                        seq: env.seq,
-                        persisted: false,
-                        ts: env.ts,
-                        payload_json,
-                    });
-                }
+        for env in ready {
+            let payload_json = serde_json::to_string(&env.event).unwrap_or_else(|_| "{}".into());
+            let level = event_level(&env.event);
+            let event_type = event_type_name(&env.event);
+            let task_key = env.task_id.to_string();
+            let is_finished = matches!(env.event, TaskEvent::Finished { .. });
+            let item = PendingEvent {
+                task_key: task_key.clone(),
+                ts: env.ts,
+                level,
+                event_type,
+                payload_json,
+                seq: env.seq,
+            };
+
+            if is_finished {
+                flush_pending_events(&mut pending, &pool, &broadcast, &metrics, &mut persisted)
+                    .await;
+                persist_finished_event(item, &pool, &broadcast, &metrics).await;
+                // Drop per-task tracking AFTER handling Finished so the map stays bounded.
+                persisted.remove(&task_key);
+                continue;
             }
-        } else {
-            if !state.truncated_emitted {
-                state.truncated_emitted = true;
-                metrics.inc_truncated_tasks();
-                let trunc_event = TaskEvent::HistoryTruncated {
-                    cap,
-                    persisted_count: state.count,
-                };
-                let trunc_ts = secuscan_core::models::now_iso();
-                let trunc_level = event_level(&trunc_event);
-                let trunc_payload =
-                    serde_json::to_string(&trunc_event).unwrap_or_else(|_| "{}".into());
-                tracing::warn!(
-                    task_id = %task_key,
-                    event_type = "history_truncated",
-                    stage = "persist",
-                    cap,
-                    persisted_count = state.count,
-                    reason = "persisted_event_cap_reached",
-                    "persisted event cap reached; truncating persisted history"
-                );
-                let start = std::time::Instant::now();
-                let res = repo::misc::insert_event_seq(
+
+            let committed = persisted.get(&task_key).map_or(0, |s| s.count);
+            let in_batch = pending.iter().filter(|p| p.task_key == task_key).count();
+            if committed + in_batch < normal_cap {
+                pending.push(item);
+                continue;
+            }
+
+            // Cap boundary reached for this task: flush any buffered normal events first
+            // so DB order and `state.count` are exact before handling truncation.
+            flush_pending_events(&mut pending, &pool, &broadcast, &metrics, &mut persisted).await;
+            let state = persisted.entry(task_key).or_default();
+            if state.count < normal_cap {
+                // Preceding flush failed to persist; try this item via single insert
+                // (preserving live-only fallback on DB error).
+                persist_single_event_with_fallback(
+                    item,
                     &pool,
-                    &repo::misc::NewTaskEventSeq {
-                        task_id: &task_key,
-                        ts: &trunc_ts,
-                        level: trunc_level,
-                        payload_json: &trunc_payload,
-                        seq: None,
-                    },
+                    &broadcast,
+                    &metrics,
+                    &mut persisted,
                 )
                 .await;
-                let elapsed = start.elapsed();
-                match res {
-                    Ok(trunc_id) => {
-                        metrics.record_event_persisted(1, elapsed);
-                        let _ = broadcast.send(SseFrame {
-                            task_id: task_key.clone(),
-                            db_id: Some(trunc_id),
-                            seq: 0,
-                            persisted: true,
-                            ts: trunc_ts,
-                            payload_json: trunc_payload,
-                        });
-                    }
-                    Err(e) => {
-                        metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
-                        tracing::error!(
-                            task_id = %task_key,
-                            event_type = "history_truncated",
-                            stage = "persist",
-                            error = %redact_secrets(&e.to_string()),
-                            "failed to persist history_truncated marker"
-                        );
-                        let _ = broadcast.send(SseFrame {
-                            task_id: task_key.clone(),
-                            db_id: None,
-                            seq: 0,
-                            persisted: false,
-                            ts: trunc_ts,
-                            payload_json: trunc_payload,
-                        });
-                    }
-                }
+            } else {
+                emit_truncated_and_live_only(item, cap, state, &pool, &broadcast, &metrics).await;
             }
-            // Cap reached: broadcast live-only without DB cursor id.
-            let _ = broadcast.send(SseFrame {
-                task_id: task_key,
-                db_id: None,
-                seq: env.seq,
-                persisted: false,
-                ts: env.ts,
-                payload_json,
-            });
         }
+
+        // Flush remaining buffered normal events once the current drained batch finishes.
+        flush_pending_events(&mut pending, &pool, &broadcast, &metrics, &mut persisted).await;
     }
 }
 
@@ -892,6 +1055,8 @@ mod manager_tests {
         Arc::new(Config {
             addr: "127.0.0.1:0".parse().unwrap(),
             db_url: format!("sqlite://{}/mgr.db?mode=rwc", dir.display()),
+            db_max_connections: 5,
+            db_busy_timeout_ms: 5000,
             jwt_secret: "test-secret".to_string(),
             plugins_dir: plugins_dir.to_path_buf(),
             frontend_dir: dir.join("frontend"),
@@ -1271,6 +1436,90 @@ max_per_hour = 0
                 .events
                 .persistence_errors_total,
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn recorder_micro_batches_ready_backlog_preserving_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path(), plugins_dir.path());
+        let pool = secuscan_db::open(&config.db_url).await.unwrap();
+        let user = repo::users::create(&pool, "batch@test.local", "Batch", "h", "scanner")
+            .await
+            .unwrap();
+        let task = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "sevtest",
+                plugin_name: "SevTest",
+                target: Some("batch.example.test"),
+                inputs_json: "{}",
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel(256);
+        let (btx, mut brx) = broadcast::channel(256);
+        let metrics = Arc::new(Metrics::new());
+
+        let task_uuid = uuid::Uuid::parse_str(&task.id).unwrap();
+        let sink = EventSink::new(task_uuid, tx);
+        // Pre-populate 130 events before spawning recorder so backlog exists immediately.
+        for i in 0..129 {
+            sink.emit(TaskEvent::LogLine {
+                stream: secuscan_exec::StreamKind::Stdout,
+                line: format!("batch line {i}"),
+            })
+            .await;
+        }
+        sink.emit(TaskEvent::Finished {
+            status: TaskStatus::Completed,
+            exit_code: Some(0),
+        })
+        .await;
+        drop(sink);
+
+        let rec = tokio::spawn(recorder_with_cap(
+            rx,
+            pool.clone(),
+            btx,
+            Arc::clone(&metrics),
+            500,
+        ));
+        rec.await.unwrap();
+
+        let rows = repo::misc::list_events(&pool, &task.id, 0, 500)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 130);
+        for (idx, row) in rows.iter().enumerate() {
+            assert_eq!(row.seq, Some((idx + 1) as i64));
+        }
+
+        let mut frames = Vec::new();
+        while let Ok(f) = brx.try_recv() {
+            frames.push(f);
+        }
+        assert_eq!(frames.len(), 130);
+        assert_eq!(frames.last().unwrap().seq, 130);
+
+        let snap = metrics.snapshot(0, 4096, 5, 4);
+        assert_eq!(snap.events.persisted_total, 130);
+        // 129 normal events batched in <=3 transactions + 1 Finished write <= 5 DB writes total
+        assert!(
+            snap.events.write_latency_ms.count <= 5,
+            "expected batched writes, got count={}",
+            snap.events.write_latency_ms.count
         );
     }
 }

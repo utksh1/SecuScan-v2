@@ -6,6 +6,8 @@
 |---|---|---|
 | `SECUSCAN_ADDR` | `0.0.0.0:8080` | Listen address. Use `127.0.0.1:8080` for local-only. |
 | `SECUSCAN_DB_URL` | `sqlite://./data/secuscan.db?mode=rwc` | SQLite URL; the directory is created. |
+| `SECUSCAN_DB_MAX_CONNECTIONS` | `5` | Maximum SQLite pool connections (clamped `>= 1`). |
+| `SECUSCAN_DB_BUSY_TIMEOUT_MS` | `5000` | SQLite `PRAGMA busy_timeout` in milliseconds (clamped `>= 100`). |
 | `SECUSCAN_ENV` | `production` | Fail-closed startup. Set `development` explicitly for loopback-only ephemeral-secret development. |
 | `SECUSCAN_JWT_SECRET` | **Required** | A persistent, randomly generated 64-character hex key (32 bytes). Missing/weak values abort startup in production. |
 | `SECUSCAN_PLUGINS_DIR` | `./plugins` | Plugin manifest directory. |
@@ -120,14 +122,14 @@ frontend is served from a different origin.
 
 ## Operations notes
 
-- **Backups**: the entire state is `data/secuscan.db` (+ WAL files). Stop the server or
-  use `sqlite3 ... ".backup ..."` for consistent copies.
+- **Backups**: the entire state is `data/secuscan.db` (+ `-wal`/`-shm` files). Never copy the raw `.db` file alone while WAL mode is active; use `VACUUM INTO`, `sqlite3 ... ".backup ..."`, or `node scripts/db_backup_restore.mjs --db ./data/secuscan.db --backup /path/to/backup.db` for consistent online snapshots with integrity and row-count verification.
 - **Logs**: structured to stdout; policy-blocked targets also live in the admin audit
   view (`GET /api/v1/admin/audit`).
 - **Upgrades**: migrations run automatically at startup. Orphaned tasks from an unclean
   shutdown are marked failed at boot.
-- **Scaling**: this is a single-node, local-first tool by design. The task executor is
-  already decoupled behind `secuscan-exec`; multi-node workers are a roadmap item.
+- **Scaling & support boundary**: See [`docs/DATABASE_SCALING.md`](./DATABASE_SCALING.md) for the full scaling boundary, saturation benchmarks, and PostgreSQL migration path. In brief:
+  - **Supported with SQLite**: **1 `secuscan-server` API instance** (+ optional local `secuscan-worker` / `secuscan-oob-dns` processes) sharing local-disk SQLite storage.
+  - **Unsupported with SQLite**: **multiple API replicas** sharing a SQLite database, or placing SQLite on **NFS / SMB / EFS** network filesystems. Multiple API replicas break due to WAL `-shm` single-host memory-mapping constraints, process-local `TaskManager` `mpsc`/`broadcast` SSE streams, process-local `RateLimiter`/`LoginLimiter` state, and single-writer `SQLITE_BUSY` lock contention. SQLite remains the zero-dependency default for single-node/self-hosted deployments.
 
 
 ## Out-of-band (OOB) blind-vulnerability detection

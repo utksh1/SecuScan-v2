@@ -241,6 +241,8 @@ max_per_hour = 0
             "sqlite://{}?mode=rwc",
             db_dir.path().join("test.db").display()
         ),
+        db_max_connections: 5,
+        db_busy_timeout_ms: 5000,
         jwt_secret: "integration-test-secret".to_string(),
         plugins_dir: plugins_dir.path().to_path_buf(),
         frontend_dir: db_dir.path().join("no-such-frontend"), // API-only mode

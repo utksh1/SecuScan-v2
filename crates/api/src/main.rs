@@ -39,7 +39,15 @@ async fn main() {
         let _ = std::fs::create_dir_all(parent);
     }
 
-    let db = match secuscan_db::open(&config.db_url).await {
+    let db = match secuscan_db::open_with_config(
+        &config.db_url,
+        secuscan_db::DbConfig {
+            max_connections: config.db_max_connections,
+            busy_timeout_ms: config.db_busy_timeout_ms,
+        },
+    )
+    .await
+    {
         Ok(db) => db,
         Err(e) => {
             tracing::error!("failed to open database `{}`: {e}", config.db_url);
