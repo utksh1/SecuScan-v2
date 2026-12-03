@@ -209,7 +209,22 @@ pub struct FinishTask<'a> {
     pub status_detail: Option<&'a str>,
 }
 
-pub async fn finish(pool: &SqlitePool, id: &str, f: FinishTask<'_>) -> DbResult<()> {
+/// Complete task outcome payload for atomic terminal status + findings/dedup
+/// persistence inside a single `BEGIN IMMEDIATE` transaction.
+pub struct TaskOutcome<'a> {
+    pub finish: FinishTask<'a>,
+    pub plugin_id: &'a str,
+    pub plugin_version: Option<&'a str>,
+    pub workspace_id: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub findings: &'a [secuscan_core::models::Finding],
+}
+
+async fn finish_row_tx(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+    f: &FinishTask<'_>,
+) -> DbResult<u64> {
     let res = sqlx::query(
         "UPDATE tasks SET status = ?1, exit_code = ?2, error = ?3, stats_json = ?4, \
          output = ?5, output_truncated = ?6, finished_at = ?7, status_detail = ?8 WHERE id = ?9",
@@ -223,12 +238,59 @@ pub async fn finish(pool: &SqlitePool, id: &str, f: FinishTask<'_>) -> DbResult<
     .bind(now())
     .bind(f.status_detail)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
-    if res.rows_affected() == 0 {
+    Ok(res.rows_affected())
+}
+
+pub async fn finish(pool: &SqlitePool, id: &str, f: FinishTask<'_>) -> DbResult<()> {
+    let mut conn = pool.acquire().await?;
+    if finish_row_tx(&mut conn, id, &f).await? == 0 {
         return Err(DbError::NotFound(format!("task {id}")));
     }
     Ok(())
+}
+
+/// Atomically persist all findings (with FP memory, dedup grouping, and triage
+/// inheritance) AND write the terminal task state inside one `BEGIN IMMEDIATE`
+/// transaction. On error, rolls back so a task is never left `completed` with
+/// missing findings.
+pub async fn persist_task_outcome(
+    pool: &SqlitePool,
+    id: &str,
+    outcome: TaskOutcome<'_>,
+) -> DbResult<Vec<String>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows = match finish_row_tx(&mut tx, id, &outcome.finish).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return Err(e);
+        }
+    };
+    if rows == 0 {
+        let _ = tx.rollback().await;
+        return Err(DbError::NotFound(format!("task {id}")));
+    }
+    let ids = match super::findings::insert_with_dedup_tx(
+        &mut tx,
+        id,
+        outcome.workspace_id,
+        outcome.target,
+        outcome.plugin_id,
+        outcome.plugin_version,
+        outcome.findings,
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return Err(e);
+        }
+    };
+    tx.commit().await?;
+    Ok(ids)
 }
 
 /// Mark any queued/running rows as failed — called at server startup so
@@ -322,16 +384,12 @@ pub async fn mark_running_claimed(pool: &SqlitePool, id: &str, worker_id: &str) 
     Ok(res.rows_affected() == 1)
 }
 
-/// Worker: write the terminal state of a task it holds. A task cancelled
-/// through the API meanwhile is still finalized by its holder (so partial
-/// output lands) but stays `cancelled`. Returns false when the caller no
-/// longer holds the claim.
-pub async fn finish_claimed(
-    pool: &SqlitePool,
+async fn finish_claimed_row_tx(
+    conn: &mut sqlx::SqliteConnection,
     id: &str,
     worker_id: &str,
-    f: FinishTask<'_>,
-) -> DbResult<bool> {
+    f: &FinishTask<'_>,
+) -> DbResult<u64> {
     let res = sqlx::query(
         "UPDATE tasks SET \
            status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE ?1 END, \
@@ -349,9 +407,64 @@ pub async fn finish_claimed(
     .bind(f.status_detail)
     .bind(id)
     .bind(worker_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
-    Ok(res.rows_affected() == 1)
+    Ok(res.rows_affected())
+}
+
+/// Worker: write the terminal state of a task it holds. A task cancelled
+/// through the API meanwhile is still finalized by its holder (so partial
+/// output lands) but stays `cancelled`. Returns false when the caller no
+/// longer holds the claim.
+pub async fn finish_claimed(
+    pool: &SqlitePool,
+    id: &str,
+    worker_id: &str,
+    f: FinishTask<'_>,
+) -> DbResult<bool> {
+    let mut conn = pool.acquire().await?;
+    Ok(finish_claimed_row_tx(&mut conn, id, worker_id, &f).await? == 1)
+}
+
+/// Worker: atomically persist terminal task state (keeping `'cancelled'` sticky
+/// and verifying the worker still holds `claimed_by`) together with all
+/// findings, FP memory, dedup groups, and inherited triage inside one
+/// `BEGIN IMMEDIATE` transaction. If the claim was lost (`rows_affected == 0`),
+/// rolls back and returns `Ok(false)` so orphaned findings are never committed.
+pub async fn persist_claimed_task_outcome(
+    pool: &SqlitePool,
+    id: &str,
+    worker_id: &str,
+    outcome: TaskOutcome<'_>,
+) -> DbResult<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let rows = match finish_claimed_row_tx(&mut tx, id, worker_id, &outcome.finish).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return Err(e);
+        }
+    };
+    if rows == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    if let Err(e) = super::findings::insert_with_dedup_tx(
+        &mut tx,
+        id,
+        outcome.workspace_id,
+        outcome.target,
+        outcome.plugin_id,
+        outcome.plugin_version,
+        outcome.findings,
+    )
+    .await
+    {
+        let _ = tx.rollback().await;
+        return Err(e);
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Cancel a task that is not executing in this process (queued, or held by

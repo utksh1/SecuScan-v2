@@ -9,7 +9,7 @@
 //! (`10.0.0.0/8`). A bare IP is also accepted as an implicit `/32`.
 
 use crate::models::now_iso;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Global network policy (admin-managed, persisted by the API layer).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -109,7 +109,7 @@ pub fn evaluate_target(
     }
 
     for pat in &global.deny {
-        if matches_target(&host, pat) {
+        if matches_target_mode(&host, pat, MatchMode::Overlap) {
             return TargetVerdict::Denied {
                 reason: format!("target matches global deny pattern `{pat}`"),
                 layer: DenyLayer::GlobalDeny,
@@ -161,6 +161,15 @@ pub fn extract_host(raw: &str) -> String {
     host_from_authority(s)
 }
 
+fn strip_ipv6_zone(s: &str) -> &str {
+    if let Some((addr, _zone)) = s.split_once('%') {
+        if addr.parse::<Ipv6Addr>().is_ok() {
+            return addr;
+        }
+    }
+    s
+}
+
 fn host_from_authority(s: &str) -> String {
     let end = s.find(['/', '?', '#']).unwrap_or(s.len());
     let auth = &s[..end];
@@ -169,22 +178,29 @@ fn host_from_authority(s: &str) -> String {
         Some(i) => &auth[i + 1..],
         None => auth,
     };
-    // strip port (but not for IPv6 literals)
+    // bracketed IPv6 literal (`[::1]` or `[::1]:443` or `[fe80::1%eth0]`)
     if host_port.starts_with('[') {
         if let Some(close) = host_port.find(']') {
-            return host_port[1..close].to_string();
+            return strip_ipv6_zone(&host_port[1..close]).to_string();
         }
         return host_port.to_string();
     }
-    match host_port.rfind(':') {
-        Some(i)
-            if host_port[i + 1..].chars().all(|c| c.is_ascii_digit())
-                && !host_port[i + 1..].is_empty() =>
-        {
-            host_port[..i].to_string()
-        }
-        _ => host_port.to_string(),
+    // bare IPv6 (with optional `%zone`) — never strip `:1` as a port
+    let bare_no_zone = strip_ipv6_zone(host_port);
+    if bare_no_zone.parse::<Ipv6Addr>().is_ok() {
+        return bare_no_zone.to_string();
     }
+    // host:port has exactly one colon followed by digits
+    if host_port.matches(':').count() == 1 {
+        if let Some(i) = host_port.rfind(':') {
+            if !host_port[i + 1..].is_empty()
+                && host_port[i + 1..].chars().all(|c| c.is_ascii_digit())
+            {
+                return host_port[..i].to_string();
+            }
+        }
+    }
+    bare_no_zone.to_string()
 }
 
 /// Parsed IP network (accepts `a.b.c.d/len`, bare IP = /32 or /128).
@@ -199,7 +215,18 @@ impl IpNet {
             Some((a, p)) => (a, p),
             None => (s, ""),
         };
-        let addr: IpAddr = addr_str.trim().parse().ok()?;
+        let addr_clean = strip_ipv6_zone(addr_str.trim());
+        let addr: IpAddr = addr_clean
+            .parse()
+            .ok()
+            .or_else(|| parse_inet_aton(addr_clean).map(IpAddr::V4))?;
+        let addr = match addr {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => IpAddr::V6(v6),
+            },
+            v4 => v4,
+        };
         let max = match addr {
             IpAddr::V4(_) => 32,
             IpAddr::V6(_) => 128,
@@ -212,21 +239,65 @@ impl IpNet {
         Some(IpNet { addr, prefix })
     }
 
+    /// Parse a trailing-star IPv4 glob (e.g. `172.16.*.*` -> `172.16.0.0/16`)
+    /// into an equivalent `IpNet`.
+    fn parse_trailing_star_ipv4_glob(pattern: &str) -> Option<Self> {
+        if pattern.contains('/') || pattern.contains(':') || !pattern.contains('*') {
+            return None;
+        }
+        let parts: Vec<&str> = pattern.split('.').collect();
+        if parts.len() != 4 {
+            return None;
+        }
+        let mut octets = [0u8; 4];
+        let mut saw_star = false;
+        let mut prefix: u8 = 0;
+        for (i, part) in parts.iter().enumerate() {
+            if *part == "*" {
+                saw_star = true;
+            } else if saw_star || part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            } else {
+                octets[i] = part.parse::<u8>().ok()?;
+                prefix += 8;
+            }
+        }
+        Some(IpNet {
+            addr: IpAddr::V4(Ipv4Addr::from(octets)),
+            prefix,
+        })
+    }
+
     fn contains(&self, other: &IpAddr) -> bool {
+        self.same_prefix_bits(other, self.prefix)
+    }
+
+    fn covers(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.addr) == std::mem::discriminant(&other.addr)
+            && self.prefix <= other.prefix
+            && self.contains(&other.addr)
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.addr) == std::mem::discriminant(&other.addr)
+            && self.same_prefix_bits(&other.addr, self.prefix.min(other.prefix))
+    }
+
+    fn same_prefix_bits(&self, other: &IpAddr, prefix: u8) -> bool {
         match (self.addr, other) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
-                let mask = if self.prefix == 0 {
+                let mask = if prefix == 0 {
                     0
                 } else {
-                    u32::MAX << (32 - self.prefix)
+                    u32::MAX << (32 - prefix)
                 };
                 (u32::from(net) & mask) == (u32::from(*ip) & mask)
             }
             (IpAddr::V6(net), IpAddr::V6(ip)) => {
-                let mask = if self.prefix == 0 {
+                let mask = if prefix == 0 {
                     0
                 } else {
-                    u128::MAX << (128 - self.prefix)
+                    u128::MAX << (128 - prefix)
                 };
                 let net = u128::from_be_bytes(net.octets());
                 let ip = u128::from_be_bytes(ip.octets());
@@ -237,45 +308,107 @@ impl IpNet {
     }
 }
 
+/// Parse POSIX `inet_aton` IPv4 forms: `127.1`, `0177.0.0.1`, `0x7f.0.0.1`,
+/// `017700000001`, `2130706433`, `0x7f000001`.
+fn parse_inet_aton(s: &str) -> Option<Ipv4Addr> {
+    if s.is_empty() || s.contains('/') || s.contains(':') {
+        return None;
+    }
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(parts.len());
+    for part in &parts {
+        if part.is_empty() {
+            return None;
+        }
+        let val = if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            u64::from_str_radix(hex, 16).ok()?
+        } else if part.starts_with('0') && part.len() > 1 {
+            if !part.chars().all(|c| ('0'..='7').contains(&c)) {
+                return None;
+            }
+            u64::from_str_radix(part, 8).ok()?
+        } else {
+            if !part.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<u64>().ok()?
+        };
+        vals.push(val);
+    }
+    let ip_u32 = match vals.as_slice() {
+        [a] => {
+            if *a > 0xFFFF_FFFF {
+                return None;
+            }
+            *a as u32
+        }
+        [a, b] => {
+            if *a > 0xFF || *b > 0xFF_FFFF {
+                return None;
+            }
+            ((*a as u32) << 24) | (*b as u32)
+        }
+        [a, b, c] => {
+            if *a > 0xFF || *b > 0xFF || *c > 0xFFFF {
+                return None;
+            }
+            ((*a as u32) << 24) | ((*b as u32) << 16) | (*c as u32)
+        }
+        [a, b, c, d] => {
+            if *a > 0xFF || *b > 0xFF || *c > 0xFF || *d > 0xFF {
+                return None;
+            }
+            ((*a as u32) << 24) | ((*b as u32) << 16) | ((*c as u32) << 8) | (*d as u32)
+        }
+        _ => return None,
+    };
+    Some(Ipv4Addr::from(ip_u32))
+}
+
 /// Canonicalize a host string for policy matching:
-/// - unwrap IPv4-mapped IPv6 (`::ffff:192.0.2.1` → `192.0.2.1`)
-/// - convert 32-bit decimal/hex integer IPv4 forms (`2852039166` → dotted)
+/// - strip IPv6 zone IDs (`fe80::1%eth0` → `fe80::1`)
+/// - unwrap IPv4-mapped IPv6 (`::ffff:192.0.2.1` → `192.0.2.1`) and canonicalize IPv6
+/// - convert `inet_aton` decimal/octal/hex/short IPv4 forms (`127.1`, `0177.0.0.1`, `2130706433`)
+/// - normalize Unicode look-alikes / IDNA domains (`ｅvil.com`, `evil。com`)
 /// - strip trailing dots from FQDNs
 fn canonicalize_host(raw: &str) -> String {
-    let mut h = raw.trim().to_ascii_lowercase();
+    let trimmed = strip_ipv6_zone(raw.trim());
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => v4.to_string(),
+                None => v6.to_string(),
+            },
+            IpAddr::V4(v4) => v4.to_string(),
+        };
+    }
+    if let Some(v4) = parse_inet_aton(trimmed) {
+        return v4.to_string();
+    }
+    // Domain / CIDR / wildcard normalization: run IDNA/UTS-46 on non-wildcard,
+    // non-CIDR domain strings so fullwidth/lookalike characters match ASCII rules.
+    let mut h = if !trimmed.contains(['/', '*', '?', ':']) {
+        if let Ok(url::Host::Domain(dom)) = url::Host::parse(trimmed) {
+            dom
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
+    } else {
+        trimmed.to_ascii_lowercase()
+    };
     while h.ends_with('.') {
         h.pop();
     }
-    if let Ok(ip) = h.parse::<IpAddr>() {
-        if let IpAddr::V6(v6) = ip {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return v4.to_string();
-            }
-        }
-        return h;
-    }
-    // 32-bit integer IPv4 (decimal or 0x hex), a classic bypass form.
-    if let Some(stripped) = h.strip_prefix("0x") {
-        if let Ok(n) = u32::from_str_radix(stripped, 16) {
-            return u32_to_ipv4(n);
-        }
-    }
-    if !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = h.parse::<u32>() {
-            return u32_to_ipv4(n);
-        }
-    }
     h
-}
-
-fn u32_to_ipv4(n: u32) -> String {
-    format!(
-        "{}.{}.{}.{}",
-        (n >> 24) & 0xff,
-        (n >> 16) & 0xff,
-        (n >> 8) & 0xff,
-        n & 0xff
-    )
 }
 
 /// True when a glob pattern is *IPv4-shaped*: every dot-separated segment is
@@ -290,32 +423,38 @@ fn is_ipv4_glob(pattern: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+enum MatchMode {
+    /// Target must be contained within `pattern` (allow-list semantics).
+    Contain,
+    /// Target matches if any address in `target` overlaps `pattern` (deny-list semantics).
+    Overlap,
+}
+
 /// Does `host` (a bare hostname/IP/CIDR) match `pattern` (glob or CIDR)?
 ///
 /// Hardening rules beyond plain globs:
-/// - hosts are canonicalized first (v4-mapped IPv6, integer IPv4 forms);
+/// - hosts are canonicalized first (v4-mapped IPv6, inet_aton forms, IDNA);
 /// - an IPv4-shaped glob pattern (like `192.168.*.*`) only ever matches
 ///   literal IPv4 addresses, never hostnames — otherwise
 ///   `192.168.attacker.com` would glob-match `192.168.*.*`.
 pub fn matches_target(host: &str, pattern: &str) -> bool {
+    matches_target_mode(host, pattern, MatchMode::Contain)
+}
+
+fn matches_target_mode(host: &str, pattern: &str, mode: MatchMode) -> bool {
     let host = canonicalize_host(host);
-    let pattern = pattern.trim().to_ascii_lowercase();
+    let pattern = canonicalize_host(pattern);
     if host.is_empty() || pattern.is_empty() {
         return false;
     }
-    // CIDR: if both sides parse as networks/IPs, compare numerically.
-    if let (Some(net), Some(ip)) = (IpNet::parse(&pattern), host.parse::<IpAddr>().ok()) {
-        return net.contains(&ip);
-    }
-    // Host may itself be a CIDR (scan target `10.0.0.0/24`): require the
-    // pattern to be a CIDR that fully covers it — compare network addresses
-    // via a representative IP plus prefix equality.
-    if let (Some(pnet), Some(hnet)) = (IpNet::parse(&pattern), IpNet::parse(&host)) {
-        if std::mem::discriminant(&pnet.addr) == std::mem::discriminant(&hnet.addr) {
-            let rep = hnet.addr;
-            return pnet.contains(&rep) && pnet.prefix <= hnet.prefix;
-        }
-        return false;
+    let p_net = IpNet::parse(&pattern).or_else(|| IpNet::parse_trailing_star_ipv4_glob(&pattern));
+    let h_net = IpNet::parse(&host);
+    if let (Some(pnet), Some(hnet)) = (p_net, h_net) {
+        return match mode {
+            MatchMode::Contain => pnet.covers(&hnet),
+            MatchMode::Overlap => pnet.overlaps(&hnet),
+        };
     }
     // IP-shaped globs only match literal IPs.
     if is_ipv4_glob(&pattern) {
@@ -328,33 +467,37 @@ pub fn matches_target(host: &str, pattern: &str) -> bool {
 }
 
 /// Case-insensitive glob with `*` (any run) and `?` (single char).
+/// Iterative two-pointer matcher: worst-case O(|pattern| * |text|), no exponential backtracking.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
-    glob_rec(&p, 0, &t, 0)
-}
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None::<usize>, 0usize);
 
-fn glob_rec(p: &[char], pi: usize, t: &[char], ti: usize) -> bool {
-    if pi == p.len() {
-        return ti == t.len();
-    }
-    match p[pi] {
-        '*' => {
-            // collapse consecutive stars
-            let mut next = pi;
-            while next < p.len() && p[next] == '*' {
-                next += 1;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            while pi + 1 < p.len() && p[pi + 1] == '*' {
+                pi += 1;
             }
-            for k in ti..=t.len() {
-                if glob_rec(p, next, t, k) {
-                    return true;
-                }
-            }
-            false
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
         }
-        '?' => ti < t.len() && glob_rec(p, pi + 1, t, ti + 1),
-        c => ti < t.len() && t[ti] == c && glob_rec(p, pi + 1, t, ti + 1),
     }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[cfg(test)]
@@ -363,6 +506,117 @@ mod tests {
 
     fn canonicalize_host_test(s: &str) -> String {
         canonicalize_host(s)
+    }
+
+    /// Every form below reaches a denied address but used to slip past the
+    /// deny list (reproduced by compiling policy.rs in the audit).
+    #[test]
+    fn deny_list_bypass_forms_are_denied() {
+        let global = NetworkPolicy {
+            allow: vec![],
+            deny: vec![
+                "127.0.0.0/8".into(),
+                "::1".into(),
+                "fc00::/7".into(),
+                "fe80::/10".into(),
+                "169.254.*.*".into(),
+                "evil.com".into(),
+            ],
+        };
+        for t in [
+            // short / octal / hex / integer IPv4 (inet_aton forms)
+            "127.1",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "017700000001",
+            "2130706433",
+            "http://127.1:8080/",
+            // bare and bracketed IPv6, zone ids
+            "::1",
+            "[::1]:443",
+            "http://[::1]/",
+            "0:0:0:0:0:0:0:1",
+            "fd00::5",
+            "fe80::1%eth0",
+            // CIDR targets that overlap a denied range
+            "127.0.0.0/16",
+            "0.0.0.0/0",
+            "169.254.0.0/16",
+            "fc00::/8",
+            // Unicode look-alikes of a denied host
+            "ｅvil.com",
+            "evil。com",
+            "EVIL.com.",
+        ] {
+            assert!(
+                matches!(
+                    evaluate_target(Some(t), &[], &global),
+                    TargetVerdict::Denied { .. }
+                ),
+                "{t} must be denied"
+            );
+        }
+        // Not over-blocking: unrelated targets stay allowed.
+        for t in [
+            "8.8.8.8",
+            "10.0.0.0/24",
+            "2606:4700::1",
+            "example.com",
+            "notevil.com",
+        ] {
+            assert!(
+                matches!(
+                    evaluate_target(Some(t), &[], &global),
+                    TargetVerdict::Allowed
+                ),
+                "{t} must be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_lists_require_containment_for_cidr_targets() {
+        // A plugin restricted to a lab range must not accept a wider CIDR.
+        let lab = vec!["10.0.0.0/8".to_string(), "172.16.*.*".to_string()];
+        let none = NetworkPolicy::default();
+        let ok = |t: &str| {
+            matches!(
+                evaluate_target(Some(t), &lab, &none),
+                TargetVerdict::Allowed
+            )
+        };
+        assert!(ok("10.1.2.0/24"));
+        assert!(
+            ok("172.16.5.0/24"),
+            "trailing-star glob acts as 172.16.0.0/16"
+        );
+        assert!(!ok("0.0.0.0/0"));
+        assert!(!ok("10.0.0.0/7"));
+        assert!(!ok("172.0.0.0/8"));
+    }
+
+    #[test]
+    fn extract_host_handles_ipv6() {
+        assert_eq!(extract_host("::1"), "::1");
+        assert_eq!(extract_host("2001:db8::1"), "2001:db8::1");
+        assert_eq!(extract_host("[2001:db8::1]:8443"), "2001:db8::1");
+        assert_eq!(extract_host("fe80::1%eth0"), "fe80::1");
+        assert_eq!(extract_host("fc00::/7"), "fc00::/7");
+    }
+
+    #[test]
+    fn glob_is_linear_on_adversarial_input() {
+        // The recursive matcher backtracked exponentially: a 60-label host
+        // against a many-star pattern took seconds (host is attacker-set).
+        let host = "a.".repeat(60) + "x";
+        let start = std::time::Instant::now();
+        assert!(!glob_match("*.*.*.*.*.*.*.*.*.*.y", &host));
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        // Semantics unchanged.
+        assert!(glob_match("*.example.com", "a.b.example.com"));
+        assert!(glob_match("a?c*", "abcdef"));
+        assert!(!glob_match("a?c", "abcd"));
+        assert!(glob_match("*", ""));
     }
 
     #[test]

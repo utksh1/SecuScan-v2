@@ -14,9 +14,18 @@ use axum::middleware::Next;
 use axum::response::Response;
 use secuscan_db::repo;
 
+/// Request extension caching a verified API key record so downstream extractors
+/// (`CurrentUser`) do not repeat `api_keys::verify` and `last_used_at` writes.
+#[derive(Debug, Clone)]
+pub struct VerifiedApiKey(pub secuscan_db::models::ApiKeyRow);
+
+/// Request extension indicating `X-API-Key` was already checked and rejected.
+#[derive(Debug, Clone)]
+pub(crate) struct RejectedApiKey;
+
 pub async fn enforce(
     State(state): State<SharedState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
     let Some(key) = request.headers().get("x-api-key") else {
@@ -30,12 +39,22 @@ pub async fn enforce(
         ));
     }
 
-    let raw = key
-        .to_str()
-        .map_err(|_| ApiError::Unauthorized("invalid API key header".into()))?;
-    let record = repo::api_keys::verify(&state.db, raw)
-        .await?
-        .ok_or_else(|| ApiError::Unauthorized("invalid or revoked API key".into()))?;
+    if request.extensions().get::<RejectedApiKey>().is_some() {
+        return Err(ApiError::Unauthorized("invalid or revoked API key".into()));
+    }
+
+    let record = if let Some(VerifiedApiKey(row)) = request.extensions().get::<VerifiedApiKey>() {
+        row.clone()
+    } else {
+        let raw = key
+            .to_str()
+            .map_err(|_| ApiError::Unauthorized("invalid API key header".into()))?;
+        let row = repo::api_keys::verify(&state.db, raw)
+            .await?
+            .ok_or_else(|| ApiError::Unauthorized("invalid or revoked API key".into()))?;
+        request.extensions_mut().insert(VerifiedApiKey(row.clone()));
+        row
+    };
     match record.scope.as_str() {
         "full" => Ok(next.run(request).await),
         "mcp_scan" => {

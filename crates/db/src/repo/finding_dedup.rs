@@ -18,7 +18,7 @@ use regex::Regex;
 use sqlx::SqlitePool;
 use std::sync::OnceLock;
 
-fn normalize_title(s: &str) -> String {
+pub fn normalize_title(s: &str) -> String {
     static RE_WS: OnceLock<Regex> = OnceLock::new();
     let re = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
     let lower = s.to_lowercase();
@@ -42,7 +42,49 @@ pub fn target_fingerprint(url: Option<&str>, fallback_target: Option<&str>) -> S
     fallback_target.unwrap_or("unknown").to_string()
 }
 
-/// Find or create a dedup group for a finding. Idempotent.
+/// Find or create a dedup group inside an existing connection/transaction
+/// using a pre-normalized title. Uses `ON CONFLICT(...) DO NOTHING` on the
+/// `COALESCE(workspace_id, '')` expression unique index so personal-scope
+/// (`workspace_id IS NULL`) groups never duplicate or race.
+pub async fn find_or_create_group_norm_tx(
+    conn: &mut sqlx::SqliteConnection,
+    workspace_id: Option<&str>,
+    plugin_id: &str,
+    title_norm: &str,
+    target_fingerprint: &str,
+) -> DbResult<FindingGroupRow> {
+    let id = new_id();
+    let now_ts = now();
+    sqlx::query(
+        "INSERT INTO finding_groups (id, workspace_id, plugin_id, title_norm, target_fingerprint, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(COALESCE(workspace_id, ''), plugin_id, title_norm, target_fingerprint) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(workspace_id)
+    .bind(plugin_id)
+    .bind(title_norm)
+    .bind(target_fingerprint)
+    .bind(&now_ts)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query_as::<_, FindingGroupRow>(
+        "SELECT * FROM finding_groups
+         WHERE COALESCE(workspace_id, '') = COALESCE(?1, '')
+           AND plugin_id = ?2
+           AND title_norm = ?3
+           AND target_fingerprint = ?4",
+    )
+    .bind(workspace_id)
+    .bind(plugin_id)
+    .bind(title_norm)
+    .bind(target_fingerprint)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
+/// Find or create a dedup group for a finding. Idempotent and race-safe.
 pub async fn find_or_create_group(
     db: &SqlitePool,
     workspace_id: Option<&str>,
@@ -51,43 +93,15 @@ pub async fn find_or_create_group(
     target_fingerprint: &str,
 ) -> DbResult<FindingGroupRow> {
     let title_norm = normalize_title(title);
-    // Try to find existing.
-    if let Some(row) = sqlx::query_as::<_, FindingGroupRow>(
-        "SELECT * FROM finding_groups
-         WHERE workspace_id IS ?
-           AND plugin_id = ?
-           AND title_norm = ?
-           AND target_fingerprint = ?",
+    let mut conn = db.acquire().await?;
+    find_or_create_group_norm_tx(
+        &mut conn,
+        workspace_id,
+        plugin_id,
+        &title_norm,
+        target_fingerprint,
     )
-    .bind(workspace_id)
-    .bind(plugin_id)
-    .bind(&title_norm)
-    .bind(target_fingerprint)
-    .fetch_optional(db)
-    .await?
-    {
-        return Ok(row);
-    }
-    // Create new.
-    let id = new_id();
-    let now_ts = now();
-    sqlx::query(
-        "INSERT INTO finding_groups (id, workspace_id, plugin_id, title_norm, target_fingerprint, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(workspace_id)
-    .bind(plugin_id)
-    .bind(&title_norm)
-    .bind(target_fingerprint)
-    .bind(&now_ts)
-    .execute(db)
-    .await?;
-    sqlx::query_as::<_, FindingGroupRow>("SELECT * FROM finding_groups WHERE id = ?")
-        .bind(&id)
-        .fetch_one(db)
-        .await
-        .map_err(Into::into)
+    .await
 }
 
 /// Set the group_id on a finding.
@@ -132,12 +146,13 @@ pub async fn remember_false_positive(
     let title_norm = normalize_title(title);
     let id = new_id();
     let now_ts = now();
-    // Upsert: if a row exists, update decided_by/at/reason.
+    // Upsert against the COALESCE(workspace_id, '') expression unique index so
+    // personal-scope (workspace_id IS NULL) rows update instead of duplicating.
     sqlx::query(
         "INSERT INTO fp_memory (id, workspace_id, plugin_id, title_norm, target_fingerprint,
                                 decided_by, decided_at, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, plugin_id, title_norm, target_fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(COALESCE(workspace_id, ''), plugin_id, title_norm, target_fingerprint)
          DO UPDATE SET decided_by = excluded.decided_by,
                        decided_at = excluded.decided_at,
                        reason = excluded.reason",
@@ -154,16 +169,41 @@ pub async fn remember_false_positive(
     .await?;
     sqlx::query_as::<_, FpMemoryRow>(
         "SELECT * FROM fp_memory
-         WHERE workspace_id IS ?
-           AND plugin_id = ?
-           AND title_norm = ?
-           AND target_fingerprint = ?",
+         WHERE COALESCE(workspace_id, '') = COALESCE(?1, '')
+           AND plugin_id = ?2
+           AND title_norm = ?3
+           AND target_fingerprint = ?4",
     )
     .bind(workspace_id)
     .bind(plugin_id)
     .bind(&title_norm)
     .bind(target_fingerprint)
     .fetch_one(db)
+    .await
+    .map_err(Into::into)
+}
+
+/// Check if a pre-normalized `(workspace_id, plugin_id, title_norm,
+/// target_fingerprint)` tuple is remembered as a false positive.
+pub async fn is_remembered_false_positive_norm_tx(
+    conn: &mut sqlx::SqliteConnection,
+    workspace_id: Option<&str>,
+    plugin_id: &str,
+    title_norm: &str,
+    target_fingerprint: &str,
+) -> DbResult<Option<FpMemoryRow>> {
+    sqlx::query_as::<_, FpMemoryRow>(
+        "SELECT * FROM fp_memory
+         WHERE COALESCE(workspace_id, '') = COALESCE(?1, '')
+           AND plugin_id = ?2
+           AND title_norm = ?3
+           AND target_fingerprint = ?4",
+    )
+    .bind(workspace_id)
+    .bind(plugin_id)
+    .bind(title_norm)
+    .bind(target_fingerprint)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(Into::into)
 }
@@ -178,20 +218,15 @@ pub async fn is_remembered_false_positive(
     target_fingerprint: &str,
 ) -> DbResult<Option<FpMemoryRow>> {
     let title_norm = normalize_title(title);
-    sqlx::query_as::<_, FpMemoryRow>(
-        "SELECT * FROM fp_memory
-         WHERE workspace_id IS ?
-           AND plugin_id = ?
-           AND title_norm = ?
-           AND target_fingerprint = ?",
+    let mut conn = db.acquire().await?;
+    is_remembered_false_positive_norm_tx(
+        &mut conn,
+        workspace_id,
+        plugin_id,
+        &title_norm,
+        target_fingerprint,
     )
-    .bind(workspace_id)
-    .bind(plugin_id)
-    .bind(&title_norm)
-    .bind(target_fingerprint)
-    .fetch_optional(db)
     .await
-    .map_err(Into::into)
 }
 
 pub async fn forget_false_positive(
@@ -204,10 +239,10 @@ pub async fn forget_false_positive(
     let title_norm = normalize_title(title);
     sqlx::query(
         "DELETE FROM fp_memory
-         WHERE workspace_id IS ?
-           AND plugin_id = ?
-           AND title_norm = ?
-           AND target_fingerprint = ?",
+         WHERE COALESCE(workspace_id, '') = COALESCE(?1, '')
+           AND plugin_id = ?2
+           AND title_norm = ?3
+           AND target_fingerprint = ?4",
     )
     .bind(workspace_id)
     .bind(plugin_id)

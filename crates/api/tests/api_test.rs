@@ -20,6 +20,19 @@ async fn spawn_app() -> TestServer {
 /// `exec_mode` = "local" (API executes tasks) or "workers" (tasks wait for
 /// external secuscan-worker processes).
 async fn spawn_app_mode(exec_mode: &str) -> TestServer {
+    spawn_app_with(
+        exec_mode,
+        false,
+        secuscan_api::rate_limit::RateLimiter::from_env(),
+    )
+    .await
+}
+
+async fn spawn_app_with(
+    exec_mode: &str,
+    trust_proxy: bool,
+    rate_limiter: secuscan_api::rate_limit::RateLimiter,
+) -> TestServer {
     secuscan_exec::init_tls();
     // Max-Parity Sprint 1.1 — exercise the encryption-at-rest path in every
     // E2E test (auth-profile configs are stored as `enc:v1:` ciphertext and
@@ -253,6 +266,7 @@ max_per_hour = 0
         // point at a reachable (if fictional) host; the receiver-level test
         // below drives the real server directly.
         public_url: Some("http://oob.test.local".to_string()),
+        trust_proxy,
     });
 
     let db = secuscan_db::open(&config.db_url).await.unwrap();
@@ -261,7 +275,8 @@ max_per_hour = 0
     assert!(registry.issues().is_empty(), "{:?}", registry.issues());
     let tasks = secuscan_api::manager::TaskManager::start(db.clone(), config.clone());
     let state = Arc::new(AppState {
-        rate_limiter: secuscan_api::rate_limit::RateLimiter::from_env(),
+        rate_limiter,
+        login_limiter: Default::default(),
         db,
         config: config.clone(),
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
@@ -5363,5 +5378,509 @@ async fn metadata_targets_are_refused_at_scan_start() {
     assert!(
         !err.contains("metadata") && !err.contains("outbound"),
         "loopback scanning keeps working by default: {err}"
+    );
+}
+
+#[tokio::test]
+async fn rate_limiter_exact_oob_exemption_and_no_random_token_bypass() {
+    let s = spawn_app_with(
+        "local",
+        false,
+        secuscan_api::rate_limit::RateLimiter::with_limits(4, 4),
+    )
+    .await;
+    let (c, token) = login(&s).await;
+
+    // Create an OOB handler to verify the real `/api/v1/oob/:secret` callback stays exempt.
+    let handler: serde_json::Value = c
+        .post(format!("{}/oob-handlers", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "name": "rl-oob", "kind": "http_logger" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let secret = handler["secret"].as_str().unwrap();
+
+    // More than 4 requests to the exact public OOB route succeed (exempt).
+    for _ in 0..8 {
+        let resp = c
+            .get(format!("{}/oob/{}", s.base, secret))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    // Paths merely containing `/oob/` (e.g. `/tasks/oob/findings`) are NOT exempt, and
+    // rotating arbitrary Bearer/X-API-Key headers must NOT bypass the IP quota.
+    let mut saw_429 = false;
+    for i in 0..10 {
+        let resp = c
+            .get(format!("{}/tasks/oob/findings", s.base))
+            .header("authorization", format!("Bearer forged-token-{i}"))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(saw_429, "invalid Bearer tokens share IP bucket and hit 429");
+
+    // Plausible-shape random API keys also get blocked per IP (and stop hitting DB).
+    let s2 = spawn_app_with(
+        "local",
+        false,
+        secuscan_api::rate_limit::RateLimiter::with_limits(3, 3),
+    )
+    .await;
+    let c2 = client();
+    let mut saw_key_429 = false;
+    for i in 0..8 {
+        let fake_key = format!("scsk_{:064x}", i + 1);
+        let resp = c2
+            .get(format!("{}/findings", s2.base))
+            .header("x-api-key", fake_key)
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_key_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(saw_key_429, "random scsk_ keys hit IP 429");
+}
+
+#[tokio::test]
+async fn login_rate_limiter_enforces_ip_and_email_independent_of_xff_spoof() {
+    // trust_proxy=false: rotating X-Forwarded-For cannot bypass per-IP cap even across different emails.
+    let s = spawn_app().await;
+    let c = client();
+    let mut saw_429 = false;
+    for i in 0..35 {
+        let resp = c
+            .post(format!("{}/auth/login", s.base))
+            .header("x-forwarded-for", format!("203.0.113.{}", i + 1))
+            .json(&serde_json::json!({
+                "email": format!("spray-{i}@test.local"),
+                "password": "wrong",
+            }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(saw_429, "spoofed XFF ignored when trust_proxy=false");
+
+    // trust_proxy=true: rotating X-Forwarded-For against the SAME email still trips per-email cap.
+    let s_proxy = spawn_app_with(
+        "local",
+        true,
+        secuscan_api::rate_limit::RateLimiter::from_env(),
+    )
+    .await;
+    let mut saw_email_429 = false;
+    for i in 0..35 {
+        let resp = c
+            .post(format!("{}/auth/login", s_proxy.base))
+            .header("x-forwarded-for", format!("198.51.100.{}", i + 1))
+            .json(&serde_json::json!({
+                "email": "victim@test.local",
+                "password": "wrong",
+            }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_email_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(saw_email_429, "per-email cap holds even with rotating XFF");
+
+    // trust_proxy=true: rotating the client-supplied leftmost XFF entry while a proxy
+    // appends the verified IP at the right cannot bypass per-IP rate limiting either.
+    let s_proxy_xff = spawn_app_with(
+        "local",
+        true,
+        secuscan_api::rate_limit::RateLimiter::from_env(),
+    )
+    .await;
+    let mut saw_xff_ip_429 = false;
+    for i in 0..35 {
+        let resp = c
+            .post(format!("{}/auth/login", s_proxy_xff.base))
+            .header(
+                "x-forwarded-for",
+                format!("198.51.100.{}, 203.0.113.77", i + 1),
+            )
+            .json(&serde_json::json!({
+                "email": format!("proxy-spray-{i}@test.local"),
+                "password": "wrong",
+            }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_xff_ip_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(
+        saw_xff_ip_429,
+        "rightmost proxy-appended XFF IP stops prefix rotation bypass"
+    );
+}
+
+#[tokio::test]
+async fn refresh_token_concurrent_rotation_revokes_family_on_reuse() {
+    let s = spawn_app().await;
+    let c = client();
+    let resp = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({
+            "email": s.state.config.admin_email,
+            "password": "admin-password-123",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let set_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+    // Two concurrent refreshes with the same cookie: only one succeeds, and the
+    // second triggers reuse detection revoking the rotated child token as well.
+    let req1 = c
+        .post(format!("{}/auth/refresh", s.base))
+        .header("cookie", &cookie_pair)
+        .send();
+    let req2 = c
+        .post(format!("{}/auth/refresh", s.base))
+        .header("cookie", &cookie_pair)
+        .send();
+    let (r1, r2) = tokio::join!(req1, req2);
+    let r1 = r1.unwrap();
+    let r2 = r2.unwrap();
+    let statuses = [r1.status().as_u16(), r2.status().as_u16()];
+    assert!(
+        statuses.contains(&200) && statuses.contains(&401),
+        "expected one 200 and one 401, got {statuses:?}"
+    );
+    let winner_cookie = if r1.status() == 200 {
+        r1.headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    } else {
+        r2.headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+
+    // Because the second concurrent request replayed the consumed token, the
+    // winner's newly minted token was also revoked.
+    let follow_up = c
+        .post(format!("{}/auth/refresh", s.base))
+        .header("cookie", &winner_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(follow_up.status(), 401);
+}
+
+#[tokio::test]
+async fn api_key_request_verifies_once_and_throttles_last_used_at() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+
+    let created: serde_json::Value = c
+        .post(format!("{}/auth/api-keys", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "name": "throttle-key" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key_id = created["id"].as_str().unwrap().to_string();
+    let raw_key = created["key"].as_str().unwrap().to_string();
+
+    // First request stamps last_used_at.
+    let resp = c
+        .get(format!("{}/auth/me", s.base))
+        .header("x-api-key", &raw_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let ts1: Option<String> = sqlx::query_scalar("SELECT last_used_at FROM api_keys WHERE id = ?1")
+        .bind(&key_id)
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+    assert!(ts1.is_some());
+
+    // Immediate subsequent requests within 60s succeed without rewriting last_used_at.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    for _ in 0..3 {
+        let resp = c
+            .get(format!("{}/auth/me", s.base))
+            .header("x-api-key", &raw_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    let ts2: Option<String> = sqlx::query_scalar("SELECT last_used_at FROM api_keys WHERE id = ?1")
+        .bind(&key_id)
+        .fetch_one(&s.state.db)
+        .await
+        .unwrap();
+    assert_eq!(ts1, ts2);
+}
+
+#[tokio::test]
+async fn valid_jwt_not_throttled_when_ip_bucket_exhausted_by_invalid_requests() {
+    let s = spawn_app_with(
+        "local",
+        false,
+        secuscan_api::rate_limit::RateLimiter::with_limits(3, 3),
+    )
+    .await;
+    let (c, token) = login(&s).await;
+
+    // Exhaust the shared `"ip:unknown"` read bucket with invalid Bearer requests.
+    for i in 0..3 {
+        let resp = c
+            .get(format!("{}/plugins", s.base))
+            .bearer_auth(format!("invalid.jwt.token{i}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 401);
+    }
+    let throttled = c.get(format!("{}/plugins", s.base)).send().await.unwrap();
+    assert_eq!(throttled.status(), 429);
+
+    // A valid JWT originating from the same peer IP ("unknown") uses its claims.sub
+    // bucket and is NOT throttled by the exhausted IP bucket.
+    let ok = c
+        .get(format!("{}/plugins", s.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(
+        ok.headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+}
+
+#[tokio::test]
+async fn mcp_scoped_key_enforces_allowlist_and_invalid_scsk_fails_closed() {
+    let s = spawn_app_with(
+        "local",
+        false,
+        secuscan_api::rate_limit::RateLimiter::with_limits(4, 4),
+    )
+    .await;
+    let admin = secuscan_db::repo::users::find_by_email(&s.state.db, &s.state.config.admin_email)
+        .await
+        .unwrap()
+        .unwrap();
+    let scanner =
+        secuscan_db::repo::users::create(&s.state.db, "mcp-scan@test.local", "MCP", "h", "scanner")
+            .await
+            .unwrap();
+    let mcp_key = secuscan_db::repo::api_keys::create_mcp_scoped(
+        &s.state.db,
+        &scanner.id,
+        "mcp-readonly",
+        &admin.id,
+    )
+    .await
+    .unwrap();
+    let c = client();
+
+    // rate_limit::enforce caches VerifiedApiKey; mcp_key_scope::enforce still enforces allowlist.
+    let forbidden = c
+        .post(format!("{}/tasks", s.base))
+        .header("x-api-key", &mcp_key.raw)
+        .json(&serde_json::json!({ "plugin_id": "sevtest" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), 403);
+    assert!(forbidden.headers().contains_key("x-ratelimit-limit"));
+
+    let allowed = c
+        .get(format!("{}/plugins", s.base))
+        .header("x-api-key", &mcp_key.raw)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), 200);
+    assert!(allowed.headers().contains_key("x-ratelimit-limit"));
+
+    // Invalid plausible scsk_ key fails closed (401) via RejectedApiKey and shares IP bucket.
+    let fake_scsk = format!("scsk_{}", "e".repeat(64));
+    let unauth = c
+        .get(format!("{}/plugins", s.base))
+        .header("x-api-key", &fake_scsk)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+    assert!(unauth.headers().contains_key("x-ratelimit-limit"));
+}
+
+#[tokio::test]
+async fn logout_revokes_refresh_family_and_expired_refresh_returns_401() {
+    let s = spawn_app().await;
+    let c = client();
+
+    let login_session = || async {
+        let resp = c
+            .post(format!("{}/auth/login", s.base))
+            .json(&serde_json::json!({
+                "email": s.state.config.admin_email,
+                "password": "admin-password-123",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+
+    let cookie_a1 = login_session().await;
+    let cookie_b1 = login_session().await;
+
+    // Rotate Session A once -> cookie_a2 (cookie_a1 is now consumed in the same family).
+    let rot_a = c
+        .post(format!("{}/auth/refresh", s.base))
+        .header("cookie", &cookie_a1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rot_a.status(), 200);
+    let cookie_a2 = rot_a
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Logout Session A -> revokes the whole Session A family.
+    let logout_resp = c
+        .post(format!("{}/auth/logout", s.base))
+        .header("cookie", &cookie_a2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout_resp.status(), 204);
+
+    // Neither active cookie_a2 nor consumed ancestor cookie_a1 can refresh.
+    assert_eq!(
+        c.post(format!("{}/auth/refresh", s.base))
+            .header("cookie", &cookie_a2)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        c.post(format!("{}/auth/refresh", s.base))
+            .header("cookie", &cookie_a1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+
+    // Independent Session B remains valid.
+    assert_eq!(
+        c.post(format!("{}/auth/refresh", s.base))
+            .header("cookie", &cookie_b1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    // Expired refresh token in DB is rejected with 401.
+    let admin = secuscan_db::repo::users::find_by_email(&s.state.db, &s.state.config.admin_email)
+        .await
+        .unwrap()
+        .unwrap();
+    let expired_raw = "expired-refresh-token-value";
+    secuscan_db::repo::users::insert_refresh_token(
+        &s.state.db,
+        &secuscan_db::new_id(),
+        &admin.id,
+        &secuscan_db::sha256_hex(expired_raw),
+        "2020-01-01T00:00:00.000Z",
+    )
+    .await
+    .unwrap();
+    let expired_cookie = format!("{}={}", secuscan_api::auth::REFRESH_COOKIE, expired_raw);
+    assert_eq!(
+        c.post(format!("{}/auth/refresh", s.base))
+            .header("cookie", &expired_cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
     );
 }

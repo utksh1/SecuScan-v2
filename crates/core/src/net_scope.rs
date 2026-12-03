@@ -36,6 +36,11 @@ pub enum IpScope {
     /// 203.0.113/24, 2001:db8::/32).
     Documentation,
     Unspecified,
+    /// Multicast, broadcast, "this network" (0/8), reserved (240/4),
+    /// benchmarking (198.18/15) and IETF protocol assignments
+    /// (192.0.0/24): never a legitimate scan or webhook destination.
+    /// Blocked even when private destinations are allowed.
+    Reserved,
     Global,
 }
 
@@ -50,14 +55,24 @@ pub fn classify_ip(ip: IpAddr) -> IpScope {
                 return classify_v4(v4);
             }
             let seg = v6.octets();
+            // 6to4 (2002::/16) carries an IPv4 address in bytes 2..6.
+            if seg[0] == 0x20 && seg[1] == 0x02 {
+                return classify_v4(std::net::Ipv4Addr::new(seg[2], seg[3], seg[4], seg[5]));
+            }
             if v6.is_loopback() {
                 IpScope::Loopback
             } else if v6.is_unspecified() {
                 IpScope::Unspecified
+            } else if v6 == std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254) {
+                IpScope::Metadata // AWS IMDS over IPv6
+            } else if seg[0] == 0xff {
+                IpScope::Reserved // multicast ff00::/8
             } else if (seg[0] & 0xfe) == 0xfc {
                 IpScope::Private // unique-local fc00::/7
             } else if seg[0] == 0xfe && (seg[1] & 0xc0) == 0x80 {
                 IpScope::LinkLocal // fe80::/10
+            } else if seg[0] == 0xfe && (seg[1] & 0xc0) == 0xc0 {
+                IpScope::Private // site-local fec0::/10 (deprecated)
             } else if seg[0] == 0x20 && seg[1] == 0x01 && seg[2] == 0x0d && seg[3] == 0xb8 {
                 IpScope::Documentation // 2001:db8::/32
             } else {
@@ -73,6 +88,16 @@ fn classify_v4(v4: std::net::Ipv4Addr) -> IpScope {
         IpScope::Loopback
     } else if v4.is_unspecified() {
         IpScope::Unspecified
+    } else if o == [100, 100, 100, 200] || o == [168, 63, 129, 16] {
+        IpScope::Metadata // Alibaba Cloud IMDS; Azure WireServer
+    } else if o[0] == 0
+        || o[0] >= 224 // multicast 224/4, reserved 240/4, broadcast
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+    {
+        IpScope::Reserved
+    } else if o[0] == 100 && (o[1] & 0xc0) == 64 {
+        IpScope::Private // carrier-grade NAT shared space 100.64/10
     } else if o[0] == 169 && o[1] == 254 {
         if o[2] == 169 && o[3] == 254 {
             IpScope::Metadata // 169.254.169.254 cloud metadata
@@ -298,6 +323,55 @@ mod tests {
         assert_eq!(c("64:ff9b::a00:1"), IpScope::Private); // 10.0.0.1
                                                            // The old (wrong) byte pattern must not unwrap.
         assert_eq!(c("::64ff:7f00:1"), IpScope::Global);
+    }
+
+    #[test]
+    fn non_global_ranges_are_not_classified_global() {
+        // Cloud metadata services beyond 169.254.169.254.
+        assert_eq!(c("100.100.100.200"), IpScope::Metadata, "Alibaba IMDS");
+        assert_eq!(c("168.63.129.16"), IpScope::Metadata, "Azure WireServer");
+        assert_eq!(c("fd00:ec2::254"), IpScope::Metadata, "AWS IMDS over IPv6");
+        // Carrier-grade NAT shared space: private-equivalent.
+        assert_eq!(c("100.64.0.1"), IpScope::Private);
+        assert_eq!(c("100.127.255.254"), IpScope::Private);
+        assert_eq!(c("100.128.0.1"), IpScope::Global, "just outside 100.64/10");
+        // IPv6 site-local (deprecated, still routable internally).
+        assert_eq!(c("fec0::1"), IpScope::Private);
+        // Never valid scan/webhook destinations.
+        for ip in [
+            "0.1.2.3",    // "this network" 0/8
+            "192.0.0.8",  // IETF protocol assignments 192.0.0/24
+            "198.18.0.1", // benchmarking 198.18/15
+            "198.19.255.1",
+            "224.0.0.1",       // multicast 224/4
+            "239.255.255.250", // SSDP
+            "240.0.0.1",       // reserved 240/4
+            "255.255.255.255", // limited broadcast
+            "ff02::1",         // IPv6 multicast
+        ] {
+            assert_eq!(c(ip), IpScope::Reserved, "{ip}");
+        }
+        // 6to4 (2002::/16) embeds an IPv4 address in bytes 2..6.
+        assert_eq!(c("2002:a9fe:a9fe::"), IpScope::Metadata, "6to4 metadata");
+        assert_eq!(c("2002:7f00:1::"), IpScope::Loopback, "6to4 loopback");
+        assert_eq!(c("2002:808:808::"), IpScope::Global, "6to4 public");
+    }
+
+    #[test]
+    fn reserved_is_blocked_even_when_private_is_allowed() {
+        let p = OutboundPolicy {
+            allow_private: true,
+            allowed_cidrs: vec![],
+        };
+        assert!(p.check("224.0.0.1".parse().unwrap()).is_err());
+        assert!(
+            p.check("100.64.0.1".parse().unwrap()).is_ok(),
+            "CGNAT is lab-private"
+        );
+        assert!(
+            p.check("100.100.100.200".parse().unwrap()).is_err(),
+            "metadata"
+        );
     }
 
     #[test]

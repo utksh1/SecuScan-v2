@@ -68,15 +68,32 @@ impl FromRequestParts<Arc<AppState>> for CurrentUser {
             }
         }
 
-        // 2) X-API-Key
+        // 2) X-API-Key (reusing extension verified by middleware when present)
         if let Some(key) = parts.headers.get("x-api-key") {
-            let raw = key
-                .to_str()
-                .map_err(|_| crate::error::ApiError::Unauthorized("bad API key header".into()))?;
-            let api_key = secuscan_db::repo::api_keys::verify(&state.db, raw)
-                .await
-                .map_err(crate::error::ApiError::from)?
-                .ok_or_else(|| crate::error::ApiError::Unauthorized("invalid API key".into()))?;
+            if parts
+                .extensions
+                .get::<crate::mcp_key_scope::RejectedApiKey>()
+                .is_some()
+            {
+                return Err(crate::error::ApiError::Unauthorized(
+                    "invalid API key".into(),
+                ));
+            }
+            let api_key = if let Some(crate::mcp_key_scope::VerifiedApiKey(row)) =
+                parts
+                    .extensions
+                    .get::<crate::mcp_key_scope::VerifiedApiKey>()
+            {
+                row.clone()
+            } else {
+                let raw = key.to_str().map_err(|_| {
+                    crate::error::ApiError::Unauthorized("bad API key header".into())
+                })?;
+                secuscan_db::repo::api_keys::verify(&state.db, raw)
+                    .await
+                    .map_err(crate::error::ApiError::from)?
+                    .ok_or_else(|| crate::error::ApiError::Unauthorized("invalid API key".into()))?
+            };
             let user = secuscan_db::repo::users::find_by_id(&state.db, &api_key.user_id)
                 .await
                 .map_err(crate::error::ApiError::from)?

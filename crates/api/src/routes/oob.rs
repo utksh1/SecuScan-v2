@@ -505,71 +505,41 @@ async fn open_oob_finding(
         ..Default::default()
     };
 
-    // Duplicate guard: the first correlated hit opens the finding; repeated
-    // beacons just accumulate as hits (and would dedup to the same group).
+    // Duplicate guard + atomic insert through the shared dedup/FP/triage
+    // inheritance pipeline inside a single BEGIN IMMEDIATE transaction.
+    let plugin_id = "oob-callback";
+    let mut tx = state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("begin tx: {e}"))?;
     let existing: Option<String> =
-        sqlx::query_scalar("SELECT id FROM findings WHERE task_id = ? AND title = ? LIMIT 1")
+        sqlx::query_scalar("SELECT id FROM findings WHERE task_id = ?1 AND title = ?2 LIMIT 1")
             .bind(task_id)
             .bind(&finding.title)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await
-            .ok()
-            .flatten();
+            .map_err(|e| format!("check existing finding: {e}"))?;
     if existing.is_some() {
+        tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
         return Ok(());
     }
 
-    // FP-memory check (same rule as scanner findings).
-    let plugin_id = "oob-callback";
-    let fp_target = secuscan_db::repo::finding_dedup::target_fingerprint(
-        finding.url.as_deref(),
-        task.target.as_deref(),
-    );
-    let fp = secuscan_db::repo::finding_dedup::is_remembered_false_positive(
-        &state.db,
-        task.workspace_id.as_deref(),
-        plugin_id,
-        &finding.title,
-        &fp_target,
-    )
-    .await
-    .ok()
-    .flatten();
-
-    let inserted = secuscan_db::repo::findings::insert_many(
-        &state.db,
+    if let Err(e) = secuscan_db::repo::findings::insert_with_dedup_tx(
+        &mut tx,
         task_id,
+        task.workspace_id.as_deref(),
+        task.target.as_deref(),
         plugin_id,
+        None,
         std::slice::from_ref(&finding),
     )
     .await
-    .map_err(|e| format!("insert finding: {e}"))?;
-
-    if let Some(row_id) = inserted.first() {
-        if let Ok(group) = secuscan_db::repo::finding_dedup::find_or_create_group(
-            &state.db,
-            task.workspace_id.as_deref(),
-            plugin_id,
-            &finding.title,
-            &fp_target,
-        )
-        .await
-        {
-            let _ = sqlx::query("UPDATE findings SET group_id = ? WHERE id = ?")
-                .bind(&group.id)
-                .bind(row_id)
-                .execute(&state.db)
-                .await;
-            if fp.is_some() {
-                let _ = sqlx::query(
-                    "UPDATE findings SET analyst_status = 'false_positive' WHERE id = ?",
-                )
-                .bind(row_id)
-                .execute(&state.db)
-                .await;
-            }
-        }
+    {
+        let _ = tx.rollback().await;
+        return Err(format!("insert finding: {e}"));
     }
+    tx.commit().await.map_err(|e| format!("commit tx: {e}"))?;
 
     tracing::info!(
         "OOB hit {} on handler {} opened a validated finding for task {}",

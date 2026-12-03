@@ -5,6 +5,73 @@ use crate::models::FindingRow;
 use crate::{new_id, now, DbError, DbResult};
 use secuscan_core::models::{AnalystStatus, Finding};
 use sqlx::SqlitePool;
+use std::collections::HashMap;
+
+#[derive(Debug, Default, Clone)]
+struct GroupTriageOverrides {
+    severity_override: Option<String>,
+    severity_original: Option<String>,
+    risk_level: Option<String>,
+    verified: Option<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_finding_row(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+    task_id: &str,
+    plugin_id: &str,
+    analyst_status: &str,
+    group_id: Option<&str>,
+    plugin_version: Option<&str>,
+    fingerprint: &str,
+    ts: &str,
+    f: &Finding,
+    overrides: &GroupTriageOverrides,
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO findings (id, task_id, plugin_id, severity, kind, analyst_status, \
+         category, title, description, remediation, proof, url, metadata_json, created_at, \
+         group_id, cve, cvss_v3, cvss_vector, epss_score, epss_percentile, cisa_kev, \
+         cwe, owasp, confidence, plugin_version, fingerprint, \
+         severity_override, severity_original, risk_level, verified) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
+                 ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+    )
+    .bind(id)
+    .bind(task_id)
+    .bind(plugin_id)
+    .bind(f.severity.label())
+    .bind(f.kind.label())
+    .bind(analyst_status)
+    .bind(&f.category)
+    .bind(&f.title)
+    .bind(&f.description)
+    .bind(&f.remediation)
+    .bind(&f.proof)
+    .bind(&f.url)
+    .bind(f.metadata.to_string())
+    .bind(ts)
+    .bind(group_id)
+    .bind(&f.cve)
+    .bind(f.cvss_v3)
+    .bind(&f.cvss_vector)
+    .bind(f.epss_score)
+    .bind(f.epss_percentile)
+    .bind(if f.cisa_kev { 1i64 } else { 0 })
+    .bind(&f.cwe)
+    .bind(&f.owasp)
+    .bind(&f.confidence)
+    .bind(plugin_version)
+    .bind(fingerprint)
+    .bind(&overrides.severity_override)
+    .bind(&overrides.severity_original)
+    .bind(&overrides.risk_level)
+    .bind(overrides.verified)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
 
 /// Insert all findings for a task in one transaction.
 pub async fn insert_many(
@@ -35,6 +102,7 @@ pub async fn insert_many_with_provenance(
     let mut tx = pool.begin().await?;
     let mut ids = Vec::with_capacity(findings.len());
     let ts = now();
+    let no_overrides = GroupTriageOverrides::default();
     for f in findings {
         let fingerprint = secuscan_core::models::finding_fingerprint(
             plugin_id,
@@ -44,43 +112,138 @@ pub async fn insert_many_with_provenance(
             &f.title,
         );
         let id = new_id();
-        sqlx::query(
-            "INSERT INTO findings (id, task_id, plugin_id, severity, kind, analyst_status, \
-             category, title, description, remediation, proof, url, metadata_json, created_at, \
-             group_id, cve, cvss_v3, cvss_vector, epss_score, epss_percentile, cisa_kev, \
-             cwe, owasp, confidence, plugin_version, fingerprint) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'new', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-                     NULL, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+        insert_finding_row(
+            &mut tx,
+            &id,
+            task_id,
+            plugin_id,
+            "new",
+            None,
+            plugin_version,
+            &fingerprint,
+            &ts,
+            f,
+            &no_overrides,
         )
-        .bind(&id)
-        .bind(task_id)
-        .bind(plugin_id)
-        .bind(f.severity.label())
-        .bind(f.kind.label())
-        .bind(&f.category)
-        .bind(&f.title)
-        .bind(&f.description)
-        .bind(&f.remediation)
-        .bind(&f.proof)
-        .bind(&f.url)
-        .bind(f.metadata.to_string())
-        .bind(&ts)
-        .bind(&f.cve)
-        .bind(f.cvss_v3)
-        .bind(&f.cvss_vector)
-        .bind(f.epss_score)
-        .bind(f.epss_percentile)
-        .bind(if f.cisa_kev { 1i64 } else { 0 })
-        .bind(&f.cwe)
-        .bind(&f.owasp)
-        .bind(&f.confidence)
-        .bind(plugin_version)
-        .bind(&fingerprint)
-        .execute(&mut *tx)
         .await?;
         ids.push(id);
     }
     tx.commit().await?;
+    Ok(ids)
+}
+
+/// Insert findings inside an already-open SQLite transaction, resolving
+/// `fp_memory`, `finding_groups`, and inherited group triage overrides with
+/// per-tuple in-memory memoization to avoid N+1 DB round trips.
+pub async fn insert_with_dedup_tx(
+    conn: &mut sqlx::SqliteConnection,
+    task_id: &str,
+    workspace_id: Option<&str>,
+    target: Option<&str>,
+    plugin_id: &str,
+    plugin_version: Option<&str>,
+    findings: &[Finding],
+) -> DbResult<Vec<String>> {
+    if findings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fp_cache: HashMap<(String, String, String), bool> = HashMap::new();
+    let mut group_cache: HashMap<(String, String, String), String> = HashMap::new();
+    let mut triage_cache: HashMap<String, GroupTriageOverrides> = HashMap::new();
+    let mut ids = Vec::with_capacity(findings.len());
+    let ts = now();
+
+    for f in findings {
+        let title_norm = super::finding_dedup::normalize_title(&f.title);
+        let target_fp = super::finding_dedup::target_fingerprint(f.url.as_deref(), target);
+        let key = (plugin_id.to_string(), title_norm, target_fp);
+
+        let is_fp = if let Some(&cached) = fp_cache.get(&key) {
+            cached
+        } else {
+            let remembered = super::finding_dedup::is_remembered_false_positive_norm_tx(
+                &mut *conn,
+                workspace_id,
+                &key.0,
+                &key.1,
+                &key.2,
+            )
+            .await?
+            .is_some();
+            fp_cache.insert(key.clone(), remembered);
+            remembered
+        };
+
+        let group_id = if let Some(cached) = group_cache.get(&key) {
+            cached.clone()
+        } else {
+            let group = super::finding_dedup::find_or_create_group_norm_tx(
+                &mut *conn,
+                workspace_id,
+                &key.0,
+                &key.1,
+                &key.2,
+            )
+            .await?;
+            group_cache.insert(key, group.id.clone());
+            group.id
+        };
+
+        let overrides = if is_fp {
+            GroupTriageOverrides::default()
+        } else if let Some(cached) = triage_cache.get(&group_id) {
+            cached.clone()
+        } else {
+            let (severity_override, severity_original, risk_level, verified): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i64>,
+            ) = sqlx::query_as(
+                "SELECT \
+                   (SELECT severity_override FROM findings WHERE group_id = ?1 AND severity_override IS NOT NULL LIMIT 1), \
+                   (SELECT severity_original FROM findings WHERE group_id = ?1 AND severity_original IS NOT NULL LIMIT 1), \
+                   (SELECT risk_level FROM findings WHERE group_id = ?1 AND risk_level IS NOT NULL LIMIT 1), \
+                   (SELECT verified FROM findings WHERE group_id = ?1 AND verified IS NOT NULL LIMIT 1)",
+            )
+            .bind(&group_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            let ov = GroupTriageOverrides {
+                severity_override,
+                severity_original,
+                risk_level,
+                verified,
+            };
+            triage_cache.insert(group_id.clone(), ov.clone());
+            ov
+        };
+
+        let fingerprint = secuscan_core::models::finding_fingerprint(
+            plugin_id,
+            target,
+            f.url.as_deref(),
+            &f.category,
+            &f.title,
+        );
+        let analyst_status = if is_fp { "false_positive" } else { "new" };
+        let id = new_id();
+        insert_finding_row(
+            &mut *conn,
+            &id,
+            task_id,
+            plugin_id,
+            analyst_status,
+            Some(&group_id),
+            plugin_version,
+            &fingerprint,
+            &ts,
+            f,
+            &overrides,
+        )
+        .await?;
+        ids.push(id);
+    }
     Ok(ids)
 }
 

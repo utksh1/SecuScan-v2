@@ -141,148 +141,177 @@ impl TaskManager {
         let guard_sink = sink.clone();
         let body = tokio::spawn(async move {
             let started = std::time::Instant::now();
-            // Wait for the global slot and the plugin slot, cancellably.
-            let _global_permit = tokio::select! {
-                _ = cancel.cancelled() => {
-                    mgr.finish_task(&task, FinishOutcome::cancelled("cancelled before start")).await;
-                    mgr.cleanup(&task_id).await;
-                    return;
-                }
-                permit = mgr.global.acquire() => permit.expect("global semaphore never closes"),
-            };
-            let verdict = tokio::select! {
-                _ = cancel.cancelled() => {
-                    mgr.finish_task(&task, FinishOutcome::cancelled("cancelled while queued")).await;
-                    mgr.limiter.release_hourly(&manifest.plugin.id);
-                    mgr.cleanup(&task_id).await;
-                    return;
-                }
-                v = mgr.limiter.acquire(&manifest) => v,
-            };
-            let _permit = match verdict {
-                LimitVerdict::Acquired(p) => p,
-                LimitVerdict::Rejected { reason } => {
-                    // NOTE: no release_hourly() here — a rejected acquire never
-                    // reserved an hourly slot (the cap check failed first),
-                    // so releasing would erode a *different* task's slot.
-                    mgr.finish_task(
-                        &task,
-                        FinishOutcome {
-                            status: TaskStatus::Failed,
-                            error: Some(reason.as_str()),
-                            findings: &[],
-                            output: "",
-                            output_truncated: false,
-                            exit_code: None,
-                            stats_json: String::new(),
-                            status_detail: None,
-                            plugin_version: None,
-                        },
-                    )
-                    .await;
-                    mgr.cleanup(&task_id).await;
-                    return;
-                }
-            };
-
-            let _ = repo::tasks::mark_running(&mgr.pool, &task.id).await;
-
-            // Max-Parity Sprint 1.1 (1.4) — resolve the task's auth profile
-            // into concrete request material BEFORE execution. A task that
-            // explicitly attached a profile but can't be authenticated must
-            // fail loudly: silently scanning unauthenticated would produce
-            // misleading results (login-page findings on an authed app).
-            let auth = match secuscan_exec::native::resolve_for_task(
-                &mgr.pool,
-                task.auth_profile_id.as_deref(),
-                &sink,
-            )
-            .await
-            {
-                Ok(a) => a,
-                Err(e) => {
-                    let err = format!("auth profile resolution failed: {e}");
-                    sink.emit(TaskEvent::Error(err.clone())).await;
-                    mgr.finish_task(
-                        &task,
-                        FinishOutcome {
-                            status: TaskStatus::Failed,
-                            error: Some(err.as_str()),
-                            findings: &[],
-                            output: "",
-                            output_truncated: false,
-                            exit_code: None,
-                            stats_json: String::new(),
-                            status_detail: Some("auth_failed"),
-                            plugin_version: None,
-                        },
-                    )
-                    .await;
-                    mgr.cleanup(&task_id).await;
-                    return;
-                }
-            };
-
-            // Max-Parity Sprint 1.2 (2.4) — arm OOB for this task when the
-            // deployment has a public URL. Scanners embed the per-task marker
-            // in blind payloads; hits echoing it are auto-correlated back to
-            // this task by the /oob receiver and open findings.
-            let oob = secuscan_exec::native::OobCtx {
-                task_id: task.id.clone(),
-                workspace_id: task.workspace_id.clone(),
-                marker: task.oob_marker.clone(),
-                public_url: mgr.config.public_url.clone(),
-            };
-
-            // Sprint 2.2 (#25): user-set per-scan soft cap (minutes ->
-            // seconds) — ends Completed with partial findings.
-            let max_scan_time_secs: Option<u64> =
-                serde_json::from_str::<serde_json::Value>(&task.options_json)
-                    .ok()
-                    .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
-                    .filter(|m| (1..=1440).contains(m))
-                    .map(|m| (m * 60) as u64);
-
-            let outcome = execute_task(
-                &manifest,
-                &inputs,
-                &sink,
-                cancel.clone(),
-                auth,
-                Some(oob),
-                max_scan_time_secs,
-            )
-            .await;
-            let outcome = secuscan_exec::with_duration(outcome, started);
-
-            // Sprint 2.2 (#25): honest terminal detail — the runner's
-            // "timed out" error maps to the timed_out detail.
-            let plugin_version: Option<&str> = Some(manifest.plugin.version.as_str());
-            let status_detail: Option<&str> = outcome
-                .error
-                .as_deref()
-                .filter(|e| e.starts_with("timed out"))
-                .map(|_| "timed_out");
-            mgr.finish_task(
-                &task,
-                FinishOutcome {
-                    status: outcome.status,
-                    exit_code: outcome.exit_code.map(|c| c as i64),
-                    error: outcome.error.as_deref(),
-                    findings: &outcome.findings,
-                    output: &outcome.output,
-                    output_truncated: outcome.output_truncated,
-                    stats_json: serde_json::json!({
-                        "findings": outcome.findings.len(),
-                        "duration_ms": outcome.duration_ms,
-                        "tool_exit_nonzero": outcome.tool_exit_nonzero,
-                    })
-                    .to_string(),
-                    status_detail,
-                    plugin_version,
+            enum ExecStep {
+                Outcome(secuscan_exec::TaskOutcome),
+                EarlyFail {
+                    error: String,
+                    detail: Option<&'static str>,
                 },
-            )
-            .await;
+                Cancelled {
+                    reason: &'static str,
+                    release_hourly: bool,
+                },
+            }
+
+            // Acquire permits, execute the task, and release permits BEFORE
+            // persistence/finalization so DB I/O never blocks queued scans.
+            let step = 'exec: {
+                let _global_permit = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        break 'exec ExecStep::Cancelled {
+                            reason: "cancelled before start",
+                            release_hourly: false,
+                        };
+                    }
+                    permit = mgr.global.acquire() => permit.expect("global semaphore never closes"),
+                };
+                let verdict = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        break 'exec ExecStep::Cancelled {
+                            reason: "cancelled while queued",
+                            release_hourly: true,
+                        };
+                    }
+                    v = mgr.limiter.acquire(&manifest) => v,
+                };
+                let _permit = match verdict {
+                    LimitVerdict::Acquired(p) => p,
+                    LimitVerdict::Rejected { reason } => {
+                        // NOTE: no release_hourly() here — a rejected acquire never
+                        // reserved an hourly slot (the cap check failed first),
+                        // so releasing would erode a *different* task's slot.
+                        break 'exec ExecStep::EarlyFail {
+                            error: reason,
+                            detail: None,
+                        };
+                    }
+                };
+
+                if let Err(e) = repo::tasks::mark_running(&mgr.pool, &task.id).await {
+                    let err = format!("failed to mark task running: {e}");
+                    tracing::error!("task {} mark_running failed: {e}", task.id);
+                    sink.emit(TaskEvent::Error(err.clone())).await;
+                    break 'exec ExecStep::EarlyFail {
+                        error: err,
+                        detail: Some("persistence_failed"),
+                    };
+                }
+
+                // Max-Parity Sprint 1.1 (1.4) — resolve the task's auth profile
+                // into concrete request material BEFORE execution. A task that
+                // explicitly attached a profile but can't be authenticated must
+                // fail loudly: silently scanning unauthenticated would produce
+                // misleading results (login-page findings on an authed app).
+                let auth = match secuscan_exec::native::resolve_for_task(
+                    &mgr.pool,
+                    task.auth_profile_id.as_deref(),
+                    &sink,
+                )
+                .await
+                {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let err = format!("auth profile resolution failed: {e}");
+                        sink.emit(TaskEvent::Error(err.clone())).await;
+                        break 'exec ExecStep::EarlyFail {
+                            error: err,
+                            detail: Some("auth_failed"),
+                        };
+                    }
+                };
+
+                // Max-Parity Sprint 1.2 (2.4) — arm OOB for this task when the
+                // deployment has a public URL. Scanners embed the per-task marker
+                // in blind payloads; hits echoing it are auto-correlated back to
+                // this task by the /oob receiver and open findings.
+                let oob = secuscan_exec::native::OobCtx {
+                    task_id: task.id.clone(),
+                    workspace_id: task.workspace_id.clone(),
+                    marker: task.oob_marker.clone(),
+                    public_url: mgr.config.public_url.clone(),
+                };
+
+                // Sprint 2.2 (#25): user-set per-scan soft cap (minutes ->
+                // seconds) — ends Completed with partial findings.
+                let max_scan_time_secs: Option<u64> =
+                    serde_json::from_str::<serde_json::Value>(&task.options_json)
+                        .ok()
+                        .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
+                        .filter(|m| (1..=1440).contains(m))
+                        .map(|m| (m * 60) as u64);
+
+                let outcome = execute_task(
+                    &manifest,
+                    &inputs,
+                    &sink,
+                    cancel.clone(),
+                    auth,
+                    Some(oob),
+                    max_scan_time_secs,
+                )
+                .await;
+                ExecStep::Outcome(secuscan_exec::with_duration(outcome, started))
+            };
+
+            match step {
+                ExecStep::Cancelled {
+                    reason,
+                    release_hourly,
+                } => {
+                    mgr.finish_task(&task, FinishOutcome::cancelled(reason))
+                        .await;
+                    if release_hourly {
+                        mgr.limiter.release_hourly(&manifest.plugin.id);
+                    }
+                }
+                ExecStep::EarlyFail { error, detail } => {
+                    mgr.finish_task(
+                        &task,
+                        FinishOutcome {
+                            status: TaskStatus::Failed,
+                            error: Some(error.as_str()),
+                            findings: &[],
+                            output: "",
+                            output_truncated: false,
+                            exit_code: None,
+                            stats_json: String::new(),
+                            status_detail: detail,
+                            plugin_version: None,
+                        },
+                    )
+                    .await;
+                }
+                ExecStep::Outcome(outcome) => {
+                    // Sprint 2.2 (#25): honest terminal detail — the runner's
+                    // "timed out" error maps to the timed_out detail.
+                    let plugin_version: Option<&str> = Some(manifest.plugin.version.as_str());
+                    let status_detail: Option<&str> = outcome
+                        .error
+                        .as_deref()
+                        .filter(|e| e.starts_with("timed out"))
+                        .map(|_| "timed_out");
+                    mgr.finish_task(
+                        &task,
+                        FinishOutcome {
+                            status: outcome.status,
+                            exit_code: outcome.exit_code.map(|c| c as i64),
+                            error: outcome.error.as_deref(),
+                            findings: &outcome.findings,
+                            output: &outcome.output,
+                            output_truncated: outcome.output_truncated,
+                            stats_json: serde_json::json!({
+                                "findings": outcome.findings.len(),
+                                "duration_ms": outcome.duration_ms,
+                                "tool_exit_nonzero": outcome.tool_exit_nonzero,
+                            })
+                            .to_string(),
+                            status_detail,
+                            plugin_version,
+                        },
+                    )
+                    .await;
+                }
+            }
             mgr.cleanup(&task_id).await;
         });
         // A panic anywhere in the body (scanner, parser, finish path) would
@@ -319,125 +348,121 @@ impl TaskManager {
     }
 
     async fn finish_task(&self, task: &TaskRow, o: FinishOutcome<'_>) {
-        // v3.0.0 — apply FP memory: auto-mark findings that were previously
-        // marked false positive on the same (target_fingerprint, plugin_id, title).
-        let findings_with_status: Vec<(secuscan_core::models::Finding, String)> = {
-            let mut out = Vec::with_capacity(o.findings.len());
-            for f in o.findings {
-                let fp = secuscan_db::repo::finding_dedup::is_remembered_false_positive(
-                    &self.pool,
-                    task.workspace_id.as_deref(),
-                    &task.plugin_id,
-                    &f.title,
-                    &secuscan_db::repo::finding_dedup::target_fingerprint(
-                        f.url.as_deref(),
-                        task.target.as_deref(),
-                    ),
-                )
-                .await
-                .ok()
-                .flatten();
-                let status = if fp.is_some() {
-                    "false_positive"
-                } else {
-                    "new"
-                };
-                out.push((f.clone(), status.to_string()));
-            }
-            out
-        };
-
-        let inserted_ids = match repo::findings::insert_many_with_provenance(
+        let persist_res = repo::tasks::persist_task_outcome(
             &self.pool,
             &task.id,
-            &task.plugin_id,
-            o.plugin_version,
-            o.findings,
-        )
-        .await
-        {
-            Ok(ids) => ids,
-            Err(e) => {
-                tracing::error!("failed to persist findings for task {}: {e}", task.id);
-                Vec::new()
-            }
-        };
-
-        // v3.0.0 — apply dedup grouping + FP-memory status overrides.
-        // Max-Parity Sprint 1.1 fix: rows are attached via the ids
-        // `insert_many` returned (index-aligned with findings_with_status).
-        // The previous `UPDATE … ORDER BY … LIMIT 1` form is not supported
-        // by SQLite and silently never attached group_id — group
-        // propagation was dead until the Sprint 1.1 triage wiring exposed it.
-        for (idx, (f, status)) in findings_with_status.iter().enumerate() {
-            let fp_target = secuscan_db::repo::finding_dedup::target_fingerprint(
-                f.url.as_deref(),
-                task.target.as_deref(),
-            );
-            // Find or create the dedup group.
-            if let Ok(group) = secuscan_db::repo::finding_dedup::find_or_create_group(
-                &self.pool,
-                task.workspace_id.as_deref(),
-                &task.plugin_id,
-                &f.title,
-                &fp_target,
-            )
-            .await
-            {
-                if let Some(row_id) = inserted_ids.get(idx) {
-                    let _ = sqlx::query("UPDATE findings SET group_id = ? WHERE id = ?")
-                        .bind(&group.id)
-                        .bind(row_id)
-                        .execute(&self.pool)
-                        .await;
-                    // Sprint 2.1 (#24): a regenerated finding inherits the
-                    // group's analyst decisions (status/override/risk/
-                    // verified) so overrides survive re-scans.
-                    if status != "false_positive" {
-                        let _ = secuscan_db::repo::findings::inherit_group_triage(
-                            &self.pool, &group.id, row_id,
-                        )
-                        .await;
-                    }
-                    if status == "false_positive" {
-                        let _ = sqlx::query(
-                            "UPDATE findings SET analyst_status = 'false_positive' WHERE id = ?",
-                        )
-                        .bind(row_id)
-                        .execute(&self.pool)
-                        .await;
-                    }
-                }
-            }
-        }
-
-        // v2.6.0 — auto-aggregate findings into the Attack Surface inventory.
-        // Best-effort: errors are logged inside the aggregator.
-        crate::attack_surface_aggregator::aggregate_for_task(
-            &self.pool,
-            task.workspace_id.as_deref(),
-            &task.id,
-            &task.plugin_id,
-            o.findings,
+            repo::tasks::TaskOutcome {
+                finish: repo::tasks::FinishTask {
+                    status: o.status,
+                    exit_code: o.exit_code,
+                    error: o.error,
+                    stats_json: &o.stats_json,
+                    output: o.output,
+                    output_truncated: o.output_truncated,
+                    status_detail: o.status_detail,
+                },
+                plugin_id: &task.plugin_id,
+                plugin_version: o.plugin_version,
+                workspace_id: task.workspace_id.as_deref(),
+                target: task.target.as_deref(),
+                findings: o.findings,
+            },
         )
         .await;
 
-        // Sprint 2.2 (#25) — auto-diff for scheduled runs: the killer
-        // monitoring loop. A scheduled occurrence that completed diffs
-        // itself against the previous completed run of the same
-        // plugin+target; the summary feeds the "diff" notification trigger,
-        // which fires only when something actually changed (new or
-        // regressed findings). Computed BEFORE tasks::finish so this run can
-        // never be picked as its own baseline.
-        let mut diff_to_notify: Option<serde_json::Value> = None;
-        if task.schedule_id.is_some() && o.status == TaskStatus::Completed {
-            match crate::routes::diff::compute_scheduled_diff(&self.pool, task).await {
+        let persisted_ok = match persist_res {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::error!("failed to persist outcome for task {}: {e}", task.id);
+                let persist_err = format!("failed to persist task outcome: {e}");
+                if let Err(e2) = repo::tasks::finish(
+                    &self.pool,
+                    &task.id,
+                    repo::tasks::FinishTask {
+                        status: TaskStatus::Failed,
+                        exit_code: o.exit_code,
+                        error: Some(&persist_err),
+                        stats_json: &o.stats_json,
+                        output: o.output,
+                        output_truncated: o.output_truncated,
+                        status_detail: Some("persistence_failed"),
+                    },
+                )
+                .await
+                {
+                    tracing::error!(
+                        "failed to mark task {} failed after persistence error: {e2}",
+                        task.id
+                    );
+                }
+                false
+            }
+        };
+
+        if persisted_ok {
+            // v2.6.0 — auto-aggregate findings into the Attack Surface inventory.
+            // Best-effort: errors are logged inside the aggregator.
+            crate::attack_surface_aggregator::aggregate_for_task(
+                &self.pool,
+                task.workspace_id.as_deref(),
+                &task.id,
+                &task.plugin_id,
+                o.findings,
+            )
+            .await;
+        }
+
+        let notify_findings = if persisted_ok {
+            o.findings.to_vec()
+        } else {
+            Vec::new()
+        };
+        spawn_post_commit_effects(
+            self.pool.clone(),
+            task.id.clone(),
+            notify_findings,
+            persisted_ok,
+        );
+    }
+
+    async fn cleanup(&self, task_id: &str) {
+        self.running.lock().await.remove(task_id);
+    }
+}
+
+/// Detached post-commit dispatch shared by `TaskManager` and `secuscan-worker`:
+/// computes scheduled-run diffs, fires notification rules (`diff`,
+/// `scan_status`, `vuln_found`), and delivers any configured `report_callback`.
+pub fn spawn_post_commit_effects(
+    pool: SqlitePool,
+    task_id: String,
+    findings: Vec<secuscan_core::models::Finding>,
+    persisted_ok: bool,
+) {
+    tokio::spawn(async move {
+        let final_task = match repo::tasks::get(&pool, &task_id).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("notification dispatch: reload task {task_id} failed: {e}");
+                return;
+            }
+        };
+
+        // Sprint 2.2 (#25) — auto-diff for scheduled runs against the previous
+        // completed run of the same plugin+target. Computed post-commit so
+        // `list_all_for_task` sees committed findings while `find_previous_run`
+        // excludes `task_id` via `t.id != ?3`.
+        if persisted_ok
+            && final_task.schedule_id.is_some()
+            && final_task.status == TaskStatus::Completed.label()
+        {
+            match crate::routes::diff::compute_scheduled_diff(&pool, &final_task).await {
                 Some((baseline, summary)) => {
                     let new_n = summary["new"].as_i64().unwrap_or(0);
                     let reg_n = summary["regressed"].as_i64().unwrap_or(0);
                     tracing::info!(
                         "scheduled run {} diff vs {}: {} new, {} fixed, {} regressed, {} improved",
-                        task.id,
+                        final_task.id,
                         baseline.id,
                         new_n,
                         summary["fixed"].as_i64().unwrap_or(0),
@@ -445,87 +470,47 @@ impl TaskManager {
                         summary["improved"].as_i64().unwrap_or(0),
                     );
                     if new_n > 0 || reg_n > 0 {
-                        diff_to_notify = Some(summary);
+                        if let Err(e) = crate::notifications_engine::fire_diff_rules(
+                            &pool,
+                            &final_task,
+                            &summary,
+                        )
+                        .await
+                        {
+                            tracing::warn!("diff notification dispatch failed: {e}");
+                        }
                     }
                 }
                 None => {
                     tracing::info!(
                         "scheduled run {}: no baseline yet — this run becomes the baseline",
-                        task.id
+                        final_task.id
                     );
                 }
             }
         }
 
-        // Persist the terminal state FIRST. Notification triggers and the
-        // completion callback must see the real outcome (they used to get
-        // the spawn-time row, status "queued", so `scan_status` triggers
-        // never matched), and slow webhooks must not delay finalization.
-        if let Err(e) = repo::tasks::finish(
-            &self.pool,
-            &task.id,
-            repo::tasks::FinishTask {
-                status: o.status,
-                exit_code: o.exit_code,
-                error: o.error,
-                stats_json: &o.stats_json,
-                output: o.output,
-                output_truncated: o.output_truncated,
-                status_detail: o.status_detail,
-            },
-        )
-        .await
+        if let Err(e) =
+            crate::notifications_engine::fire_for_task(&pool, &final_task, &findings).await
         {
-            tracing::error!("failed to finalize task {}: {e}", task.id);
+            tracing::warn!("notification dispatch for task {task_id} failed: {e}");
         }
 
-        // Outbound dispatch (diff rules, v3.0.0 notification rules, Sprint
-        // 2.1 #24 completion callback) runs detached: each webhook can take
-        // up to 15s, and this path still holds the task's scan slots.
-        let pool = self.pool.clone();
-        let task_id = task.id.clone();
-        let findings = o.findings.to_vec();
-        tokio::spawn(async move {
-            let final_task = match repo::tasks::get(&pool, &task_id).await {
-                Ok(t) => t,
-                Err(e) => {
-                    tracing::warn!("notification dispatch: reload task {task_id} failed: {e}");
-                    return;
-                }
-            };
-            if let Some(summary) = diff_to_notify {
-                if let Err(e) =
-                    crate::notifications_engine::fire_diff_rules(&pool, &final_task, &summary).await
-                {
-                    tracing::warn!("diff notification dispatch failed: {e}");
-                }
+        // Completion callback: configured at launch via `report_callback`;
+        // same HMAC signing + SSRF guard as notification webhooks.
+        let cb = serde_json::from_str::<serde_json::Value>(&final_task.options_json)
+            .ok()
+            .and_then(|opts| opts.get("report_callback").cloned())
+            .filter(|v| !v.is_null());
+        if let Some(cb) = cb {
+            let rows = secuscan_db::repo::findings::list_all_for_task(&pool, &task_id)
+                .await
+                .unwrap_or_default();
+            if let Err(e) = crate::report_callback::deliver(&pool, &task_id, &cb, &rows).await {
+                tracing::warn!("report_callback for task {task_id} failed: {e}");
             }
-            if let Err(e) =
-                crate::notifications_engine::fire_for_task(&pool, &final_task, &findings).await
-            {
-                tracing::warn!("notification dispatch for task {task_id} failed: {e}");
-            }
-            // Completion callback: configured at launch via `report_callback`;
-            // same HMAC signing + SSRF guard as notification webhooks.
-            let cb = serde_json::from_str::<serde_json::Value>(&final_task.options_json)
-                .ok()
-                .and_then(|opts| opts.get("report_callback").cloned())
-                .filter(|v| !v.is_null());
-            if let Some(cb) = cb {
-                // Findings are persisted — send DB truth (incl. triage).
-                let rows = secuscan_db::repo::findings::list_all_for_task(&pool, &task_id)
-                    .await
-                    .unwrap_or_default();
-                if let Err(e) = crate::report_callback::deliver(&pool, &task_id, &cb, &rows).await {
-                    tracing::warn!("report_callback for task {task_id} failed: {e}");
-                }
-            }
-        });
-    }
-
-    async fn cleanup(&self, task_id: &str) {
-        self.running.lock().await.remove(task_id);
-    }
+        }
+    });
 }
 
 /// Hard cap on persisted events per task; beyond this, log lines are only
@@ -662,5 +647,270 @@ mod panic_supervisor_tests {
             .await;
         }
         assert_eq!(*called.lock().unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use super::*;
+    use secuscan_core::models::{Finding, FindingKind, Severity};
+    use secuscan_core::PluginRegistry;
+    use std::collections::BTreeMap;
+
+    fn test_config(dir: &std::path::Path, plugins_dir: &std::path::Path) -> Arc<Config> {
+        Arc::new(Config {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            db_url: format!("sqlite://{}/mgr.db?mode=rwc", dir.display()),
+            jwt_secret: "test-secret".to_string(),
+            plugins_dir: plugins_dir.to_path_buf(),
+            frontend_dir: dir.join("frontend"),
+            data_dir: dir.to_path_buf(),
+            reports_dir: dir.join("reports"),
+            admin_email: "mgr@test.local".to_string(),
+            admin_password: Some("pass".to_string()),
+            denied_capabilities: vec![],
+            allow_register: false,
+            cors_origin: None,
+            cookie_secure: false,
+            max_concurrent_tasks: 1,
+            schedule_tick_secs: 30,
+            ai_base_url: None,
+            ai_api_key: None,
+            enc_key: None,
+            exec_mode: "local".to_string(),
+            preflight_reachability: false,
+            public_url: None,
+            trust_proxy: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn finish_task_marks_persistence_failed_on_finding_insert_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path(), plugins_dir.path());
+        let pool = secuscan_db::open(&config.db_url).await.unwrap();
+        let user = repo::users::create(&pool, "mgr@test.local", "Mgr", "h", "scanner")
+            .await
+            .unwrap();
+        let task = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "sevtest",
+                plugin_name: "SevTest",
+                target: Some("mgr.example.test"),
+                inputs_json: "{}",
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        repo::tasks::mark_running(&pool, &task.id).await.unwrap();
+
+        sqlx::query(
+            "CREATE TRIGGER fail_mgr_findings_insert
+             BEFORE INSERT ON findings
+             FOR EACH ROW
+             WHEN NEW.title = 'Abort finding'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated insert failure');
+             END;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mgr = TaskManager::start(pool.clone(), config);
+        let f_ok = Finding::new(
+            "Ok finding",
+            "Test",
+            Severity::Medium,
+            FindingKind::Observation,
+        );
+        let f_abort = Finding::new(
+            "Abort finding",
+            "Test",
+            Severity::High,
+            FindingKind::ValidatedIssue,
+        );
+        let findings = [f_ok, f_abort];
+
+        mgr.finish_task(
+            &task,
+            FinishOutcome {
+                status: TaskStatus::Completed,
+                exit_code: Some(0),
+                error: None,
+                findings: &findings,
+                output: "partial log",
+                output_truncated: false,
+                stats_json: r#"{"findings":2}"#.to_string(),
+                status_detail: None,
+                plugin_version: Some("1.0.0"),
+            },
+        )
+        .await;
+
+        let done = repo::tasks::get(&pool, &task.id).await.unwrap();
+        assert_eq!(done.status, "failed");
+        assert_eq!(done.status_detail.as_deref(), Some("persistence_failed"));
+        let err = done.error.as_deref().unwrap_or("");
+        assert!(
+            !err.is_empty() && err.contains("simulated insert failure"),
+            "expected persistence failure message, got: {err:?}"
+        );
+        assert!(repo::findings::list_all_for_task(&pool, &task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let group_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM finding_groups")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(group_count, 0);
+    }
+
+    #[tokio::test]
+    async fn spawn_handles_missing_task_at_mark_running_without_leaking_permits() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            plugins_dir.path().join("permit-echo.toml"),
+            r#"
+[plugin]
+id = "permit-echo"
+name = "Permit Echo"
+version = "1.0.0"
+description = "minimal plugin"
+category = "test"
+
+[engine]
+type = "cli"
+binary = "sh"
+timeout_seconds = 10
+output_format = "text"
+argv = ["sh", "-c", "echo 'HELLO'"]
+
+[[fields]]
+id = "target"
+label = "Target"
+type = "string"
+required = true
+
+[parser]
+type = "passthrough"
+
+[safety]
+level = "safe"
+requires_consent = false
+max_concurrent = 1
+max_per_hour = 0
+"#,
+        )
+        .unwrap();
+
+        let config = test_config(dir.path(), plugins_dir.path());
+        let pool = secuscan_db::open(&config.db_url).await.unwrap();
+        let user = repo::users::create(&pool, "perm@test.local", "Perm", "h", "scanner")
+            .await
+            .unwrap();
+        let registry = PluginRegistry::load_dir(plugins_dir.path());
+        assert!(registry.issues().is_empty(), "{:?}", registry.issues());
+        let manifest = Arc::new(registry.get("permit-echo").unwrap().clone());
+        let mgr = TaskManager::start(pool.clone(), config);
+
+        // Create t1 and delete it before spawn reaches mark_running.
+        let t1 = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "permit-echo",
+                plugin_name: "Permit Echo",
+                target: Some("perm.example.test"),
+                inputs_json: r#"{"target":"perm.example.test"}"#,
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM tasks WHERE id = ?1")
+            .bind(&t1.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        mgr.spawn(t1.clone(), Arc::clone(&manifest), BTreeMap::new())
+            .await;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while mgr.is_running(&t1.id).await || mgr.global.available_permits() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "spawn hung or leaked global permit for missing task"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(mgr.global.available_permits(), 1);
+        assert!(!mgr.is_running(&t1.id).await);
+
+        // Verify neither `self.global` nor `self.limiter` (max_concurrent=1) leaked a permit:
+        // a second real task with the same plugin must acquire and complete immediately.
+        let t2 = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "permit-echo",
+                plugin_name: "Permit Echo",
+                target: Some("127.0.0.1"),
+                inputs_json: r#"{"target":"127.0.0.1"}"#,
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            "target".to_string(),
+            serde_json::Value::String("127.0.0.1".to_string()),
+        );
+        mgr.spawn(t2.clone(), Arc::clone(&manifest), inputs).await;
+
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let row = repo::tasks::get(&pool, &t2.id).await.unwrap();
+            if row.status == "completed" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline2,
+                "follow-up task blocked or failed (status={})",
+                row.status
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        while mgr.is_running(&t2.id).await {
+            assert!(std::time::Instant::now() < deadline2);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(mgr.global.available_permits(), 1);
     }
 }
