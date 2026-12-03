@@ -371,3 +371,90 @@ test("db_saturation_bench.mjs supports --help and rejects invalid CLI arguments"
   assert.notEqual(badServerBin.status, 0);
   assert.match(badServerBin.stderr, /server binary not found/i);
 });
+
+test("pg_migration_check.mjs and db_backup_restore.mjs handle >2 MiB chunked exports without ENOBUFS (#45)", () => {
+  const tmpDir = mkdtempSync("/tmp/secuscan-db-scaling-large-");
+  try {
+    const dbPath = path.join(tmpDir, "large.db");
+    const backupPath = path.join(tmpDir, "large.bak");
+    createPopulatedWalDb(dbPath);
+
+    // Insert 5,500 additional task_events (~459 B payload_json each => >2.5 MiB
+    // serialized JSON across 11+ 500-row export chunks, exceeding Node's 1 MiB
+    // default spawnSync maxBuffer).
+    const extraEvents = 5500;
+    const expectedEvents = 5 + extraEvents;
+    execSqliteScript(
+      dbPath,
+      `
+PRAGMA foreign_keys=ON;
+BEGIN;
+WITH RECURSIVE cnt(n) AS (
+  SELECT 1
+  UNION ALL
+  SELECT n + 1 FROM cnt WHERE n < ${extraEvents}
+)
+INSERT INTO task_events (task_id, ts, level, payload_json, seq)
+SELECT
+  't-1',
+  '2026-12-03T12:05:00.000Z',
+  'log',
+  '{"LogLine":{"stream":"stdout","line":"' || printf('%05d', n) || '-' || replace(hex(zeroblob(205)), '00', 'ab') || '"}}',
+  n + 10
+FROM cnt;
+COMMIT;
+PRAGMA wal_checkpoint(TRUNCATE);
+`,
+    );
+
+    assert.ok(
+      statSync(dbPath).size > 2 * 1024 * 1024,
+      `expected populated DB > 2 MiB, got ${statSync(dbPath).size} bytes`,
+    );
+
+    const backends = [];
+    if (hasCommand("sqlite3", ["-version"])) backends.push("sqlite3");
+    if (hasCommand("python3", ["--version"])) backends.push("python3");
+    assert.ok(backends.length > 0, "expected sqlite3 or python3 backend in PATH");
+
+    for (const backend of backends) {
+      const pgRes = runNode(PG_SCRIPT, ["--db", dbPath, "--backend", backend]);
+      assert.equal(pgRes.status, 0, `pg_migration_check (${backend}) stderr: ${pgRes.stderr}`);
+      const pgReport = JSON.parse(pgRes.stdout);
+
+      assert.equal(pgReport.ok, true, `expected ok=true for backend ${backend}`);
+      assert.equal(pgReport.backend, backend);
+      assert.ok(pgReport.table_row_counts.task_events >= 5000);
+      assert.equal(pgReport.table_row_counts.task_events, expectedEvents);
+      assert.equal(pgReport.referential_integrity.in_memory_fk_violations, 0);
+      assert.equal(pgReport.referential_integrity.disposable_fk_violations, 0);
+      assert.equal(pgReport.disposable_copy_check.integrity, "ok");
+      assert.equal(pgReport.disposable_copy_check.fk_violations, 0);
+      assert.equal(pgReport.disposable_copy_check.row_parity, true);
+      assert.deepEqual(pgReport.disposable_copy_check.mismatches, []);
+      assert.equal(pgReport.disposable_copy_check.rollback_preserved, true);
+    }
+
+    const bakRes = runNode(BACKUP_SCRIPT, [
+      "--db",
+      dbPath,
+      "--backup",
+      backupPath,
+    ]);
+    assert.equal(bakRes.status, 0, `db_backup_restore stderr: ${bakRes.stderr}`);
+    const bakReport = JSON.parse(bakRes.stdout);
+
+    assert.equal(bakReport.ok, true);
+    assert.equal(bakReport.integrity_check, "ok");
+    assert.equal(bakReport.foreign_key_violations, 0);
+    assert.equal(bakReport.row_counts.parity, true);
+    assert.deepEqual(bakReport.row_counts.mismatches, []);
+    assert.ok(bakReport.row_counts.source.task_events >= 5000);
+    assert.equal(bakReport.row_counts.source.task_events, expectedEvents);
+    assert.equal(bakReport.row_counts.restored.task_events, expectedEvents);
+    assert.ok(existsSync(backupPath));
+    assert.ok(statSync(backupPath).size > 2 * 1024 * 1024);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
