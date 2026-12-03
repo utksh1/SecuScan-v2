@@ -214,18 +214,32 @@ fn is_plausible_jwt(token: &str) -> bool {
     )
 }
 
+/// True when `ip` is a loopback or private address (an expected local/LAN
+/// reverse-proxy hop, rather than an untrusted direct public client).
+fn is_proxy_peer(ip: IpAddr) -> bool {
+    matches!(
+        secuscan_core::net_scope::classify_ip(ip),
+        secuscan_core::net_scope::IpScope::Loopback | secuscan_core::net_scope::IpScope::Private
+    )
+}
+
 /// Extract client IP using `ConnectInfo<SocketAddr>` (fallback `"unknown"`).
-/// Only honors `X-Forwarded-For` when `trust_proxy` is explicitly enabled and
-/// the leading entry parses as an IP address.
+///
+/// Only honors `X-Forwarded-For` when `trust_proxy` is enabled AND the TCP peer
+/// (when known) is a loopback/private proxy address. Reads the **rightmost**
+/// entry of `X-Forwarded-For` (the hop appended by the edge reverse proxy via
+/// `$proxy_add_x_forwarded_for`), never the client-supplied leftmost entry, and
+/// fails closed to `peer` if the rightmost entry is malformed.
 pub fn extract_client_ip(
     headers: &HeaderMap,
     peer: Option<&SocketAddr>,
     trust_proxy: bool,
 ) -> String {
-    if trust_proxy {
+    let trusted_peer = peer.is_none_or(|addr| is_proxy_peer(addr.ip()));
+    if trust_proxy && trusted_peer {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim) {
-                if let Ok(ip) = first.parse::<IpAddr>() {
+            if let Some(last) = xff.rsplit(',').next().map(str::trim) {
+                if let Ok(ip) = last.parse::<IpAddr>() {
                     return ip.to_string();
                 }
             }
@@ -398,16 +412,34 @@ mod tests {
     #[test]
     fn client_ip_ignores_xff_unless_trust_proxy_enabled() {
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", "203.0.113.9, 10.0.0.1".parse().unwrap());
-        let peer: SocketAddr = "198.51.100.2:41234".parse().unwrap();
+        // Client spoofed leftmost entry (198.51.100.99); reverse proxy appended 203.0.113.9.
+        h.insert(
+            "x-forwarded-for",
+            "198.51.100.99, 203.0.113.9".parse().unwrap(),
+        );
+        let proxy_peer: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+        let direct_peer: SocketAddr = "198.51.100.2:41234".parse().unwrap();
 
-        assert_eq!(extract_client_ip(&h, Some(&peer), false), "198.51.100.2");
+        assert_eq!(extract_client_ip(&h, Some(&proxy_peer), false), "127.0.0.1");
         assert_eq!(extract_client_ip(&h, None, false), "unknown");
-        assert_eq!(extract_client_ip(&h, Some(&peer), true), "203.0.113.9");
+        assert_eq!(
+            extract_client_ip(&h, Some(&proxy_peer), true),
+            "203.0.113.9",
+            "must select proxy-appended rightmost IP, not client-supplied prefix"
+        );
+        assert_eq!(
+            extract_client_ip(&h, Some(&direct_peer), true),
+            "198.51.100.2",
+            "direct non-proxy peer cannot spoof XFF even when trust_proxy=true"
+        );
 
         let mut bad_h = HeaderMap::new();
-        bad_h.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
-        assert_eq!(extract_client_ip(&bad_h, Some(&peer), true), "198.51.100.2");
+        bad_h.insert("x-forwarded-for", "203.0.113.9, not-an-ip".parse().unwrap());
+        assert_eq!(
+            extract_client_ip(&bad_h, Some(&proxy_peer), true),
+            "127.0.0.1",
+            "malformed rightmost XFF must fail closed to peer, not walk left"
+        );
     }
 
     #[test]

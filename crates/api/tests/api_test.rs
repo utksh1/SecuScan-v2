@@ -5509,6 +5509,40 @@ async fn login_rate_limiter_enforces_ip_and_email_independent_of_xff_spoof() {
         assert_eq!(resp.status(), 401);
     }
     assert!(saw_email_429, "per-email cap holds even with rotating XFF");
+
+    // trust_proxy=true: rotating the client-supplied leftmost XFF entry while a proxy
+    // appends the verified IP at the right cannot bypass per-IP rate limiting either.
+    let s_proxy_xff = spawn_app_with(
+        "local",
+        true,
+        secuscan_api::rate_limit::RateLimiter::from_env(),
+    )
+    .await;
+    let mut saw_xff_ip_429 = false;
+    for i in 0..35 {
+        let resp = c
+            .post(format!("{}/auth/login", s_proxy_xff.base))
+            .header(
+                "x-forwarded-for",
+                format!("198.51.100.{}, 203.0.113.77", i + 1),
+            )
+            .json(&serde_json::json!({
+                "email": format!("proxy-spray-{i}@test.local"),
+                "password": "wrong",
+            }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status() == 429 {
+            saw_xff_ip_429 = true;
+            break;
+        }
+        assert_eq!(resp.status(), 401);
+    }
+    assert!(
+        saw_xff_ip_429,
+        "rightmost proxy-appended XFF IP stops prefix rotation bypass"
+    );
 }
 
 #[tokio::test]
