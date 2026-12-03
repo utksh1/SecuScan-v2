@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS_DIR = path.join(ROOT, "crates", "db", "migrations");
+const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
 const REQUIRED_TABLES = [
   "users",
   "tasks",
@@ -99,7 +100,10 @@ function parseArgs(argv) {
 }
 
 function hasCommand(cmd, args = ["--version"]) {
-  const res = spawnSync(cmd, args, { encoding: "utf8" });
+  const res = spawnSync(cmd, args, {
+    encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
+  });
   return !res.error && res.status === 0;
 }
 
@@ -128,6 +132,7 @@ function detectBackend(preferred) {
 function runSqlite3Json(dbPath, sql) {
   const res = spawnSync("sqlite3", ["-json", dbPath, sql], {
     encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -140,6 +145,7 @@ function runSqlite3Json(dbPath, sql) {
 function runPythonScript(script, args) {
   const res = spawnSync("python3", ["-c", script, ...args], {
     encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -153,6 +159,7 @@ function execSql(backend, dbPath, sql) {
     const res = spawnSync("sqlite3", [dbPath], {
       input: sql,
       encoding: "utf8",
+      maxBuffer: SPAWN_MAX_BUFFER,
     });
     if (res.error) throw res.error;
     if (res.status !== 0) {
@@ -170,6 +177,7 @@ conn.close()
   const res = spawnSync("python3", ["-c", py, dbPath], {
     input: sql,
     encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -203,6 +211,7 @@ function performOnlineBackup(backend, sourceDb, backupPath) {
     const escaped = backupPath.replace(/'/g, "''");
     const vacuum = spawnSync("sqlite3", [sourceDb, `VACUUM INTO '${escaped}';`], {
       encoding: "utf8",
+      maxBuffer: SPAWN_MAX_BUFFER,
     });
     if (!vacuum.error && vacuum.status === 0 && existsSync(backupPath)) {
       return "sqlite3:VACUUM_INTO";
@@ -211,7 +220,7 @@ function performOnlineBackup(backend, sourceDb, backupPath) {
     const dotBackup = spawnSync(
       "sqlite3",
       [sourceDb, `.backup '${escaped}'`],
-      { encoding: "utf8" },
+      { encoding: "utf8", maxBuffer: SPAWN_MAX_BUFFER },
     );
     if (dotBackup.error) throw dotBackup.error;
     if (dotBackup.status !== 0) {

@@ -27,6 +27,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_MIGRATIONS_DIR = path.join(ROOT, "crates", "db", "migrations");
+const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
+const EXPORT_BATCH_SIZE = 500;
 
 const BOOLEAN_COLUMNS = new Set([
   "plugin_states.enabled",
@@ -129,7 +131,10 @@ function parseArgs(argv) {
 }
 
 function hasCommand(cmd, args = ["--version"]) {
-  const res = spawnSync(cmd, args, { encoding: "utf8" });
+  const res = spawnSync(cmd, args, {
+    encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
+  });
   return !res.error && res.status === 0;
 }
 
@@ -153,7 +158,11 @@ function detectBackend(preferred) {
 
 function execSql(backend, dbPath, sql) {
   if (backend === "sqlite3") {
-    const res = spawnSync("sqlite3", [dbPath], { input: sql, encoding: "utf8" });
+    const res = spawnSync("sqlite3", [dbPath], {
+      input: sql,
+      encoding: "utf8",
+      maxBuffer: SPAWN_MAX_BUFFER,
+    });
     if (res.error) throw res.error;
     if (res.status !== 0) {
       throw new Error(`sqlite3 exec failed (${res.status}): ${res.stderr || res.stdout}`);
@@ -170,6 +179,7 @@ conn.close()
   const res = spawnSync("python3", ["-c", py, dbPath], {
     input: sql,
     encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -181,6 +191,7 @@ function queryJson(backend, dbPath, sql) {
   if (backend === "sqlite3") {
     const res = spawnSync("sqlite3", ["-json", dbPath, sql], {
       encoding: "utf8",
+      maxBuffer: SPAWN_MAX_BUFFER,
     });
     if (res.error) throw res.error;
     if (res.status !== 0) {
@@ -201,6 +212,7 @@ print(json.dumps(rows))
 `;
   const res = spawnSync("python3", ["-c", py, dbPath, sql], {
     encoding: "utf8",
+    maxBuffer: SPAWN_MAX_BUFFER,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -536,30 +548,6 @@ function convertRowForPostgres(tableName, row, columns) {
   return out;
 }
 
-function validateForeignKeysInMemory(schema, exportedRowsByTable) {
-  const violations = [];
-  for (const [tableName, t] of Object.entries(schema.tables)) {
-    const rows = exportedRowsByTable[tableName] || [];
-    for (const fk of t.foreignKeys) {
-      const parentRows = exportedRowsByTable[fk.table] || [];
-      const parentSet = new Set(parentRows.map((r) => r[fk.to]));
-      for (const r of rows) {
-        const val = r[fk.from];
-        if (val === null || val === undefined) continue;
-        if (!parentSet.has(val)) {
-          violations.push({
-            table: tableName,
-            column: fk.from,
-            value: val,
-            references: `${fk.table}(${fk.to})`,
-          });
-        }
-      }
-    }
-  }
-  return violations;
-}
-
 function escapeSqlLiteral(v) {
   if (v === null || v === undefined) return "NULL";
   if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
@@ -570,45 +558,128 @@ function escapeSqlLiteral(v) {
   return `'${String(v).replace(/'/g, "''")}'`;
 }
 
-function verifyDisposableCopyAndRollback(backend, disposableDb, schema, order, rawRowsByTable, combinedMigrationsSql) {
+function forEachTableChunk(backend, dbPath, tableName, columns, batchSize, onChunk) {
+  const hasShadowedRowid = columns.some((c) => c.name.toLowerCase() === "_rowid_");
+  const cursorAlias = "__pg_check_rowid_cursor__";
+  let useRowid =
+    !hasShadowedRowid && !columns.some((c) => c.name === cursorAlias);
+  if (useRowid) {
+    try {
+      queryJson(
+        backend,
+        dbPath,
+        `SELECT _rowid_ AS "${cursorAlias}" FROM "${tableName}" LIMIT 1`,
+      );
+    } catch {
+      useRowid = false;
+    }
+  }
+
+  if (useRowid) {
+    let hasCursor = false;
+    let lastRowid = 0;
+    while (true) {
+      const whereClause = hasCursor ? `WHERE _rowid_ > ${lastRowid}` : "";
+      const batch = queryJson(
+        backend,
+        dbPath,
+        `SELECT _rowid_ AS "${cursorAlias}", * FROM "${tableName}" ${whereClause} ORDER BY _rowid_ ASC LIMIT ${batchSize}`,
+      );
+      if (batch.length === 0) break;
+      const rawCursor = batch[batch.length - 1][cursorAlias];
+      const nextCursor = Number(rawCursor);
+      if (!Number.isSafeInteger(nextCursor)) {
+        throw new Error(
+          `unexpected non-integer _rowid_ in ${tableName}: ${rawCursor}`,
+        );
+      }
+      for (const row of batch) {
+        delete row[cursorAlias];
+      }
+      onChunk(batch);
+      if (batch.length < batchSize) break;
+      lastRowid = nextCursor;
+      hasCursor = true;
+    }
+    return;
+  }
+
+  const pkCols = columns
+    .filter((c) => c.pk > 0)
+    .sort((a, b) => a.pk - b.pk)
+    .map((c) => `"${c.name}"`);
+  const orderClause = pkCols.length > 0 ? `ORDER BY ${pkCols.join(", ")}` : "";
+  let offset = 0;
+  while (true) {
+    const batch = queryJson(
+      backend,
+      dbPath,
+      `SELECT * FROM "${tableName}" ${orderClause} LIMIT ${batchSize} OFFSET ${offset}`,
+    );
+    if (batch.length === 0) break;
+    onChunk(batch);
+    if (batch.length < batchSize) break;
+    offset += batch.length;
+  }
+}
+
+function initDisposableCopy(backend, disposableDb, combinedMigrationsSql) {
   execSql(
     backend,
     disposableDb,
     `PRAGMA journal_mode=WAL;\nPRAGMA foreign_keys=ON;\n${combinedMigrationsSql}`,
   );
+  // Clear migration-seeded defaults (e.g. branding id=1) before streaming source rows.
+  execSql(
+    backend,
+    disposableDb,
+    "PRAGMA foreign_keys=ON;\nBEGIN;\nDELETE FROM branding;\nCOMMIT;",
+  );
+}
 
-  // Two-pass bulk import inside one transaction: clear migration-seeded defaults
-  // (e.g. branding id=1), load in topological order with cyclic tasks.sniper_run_id
-  // cleared, then restore tasks.sniper_run_id after sniper_runs is loaded.
-  const statements = ["PRAGMA foreign_keys=ON;", "BEGIN;", "DELETE FROM branding;"];
-  const deferredSniperLinks = [];
-
-  for (const tableName of order) {
-    const t = schema.tables[tableName];
-    const rows = rawRowsByTable[tableName] || [];
-    if (rows.length === 0) continue;
-    const colNames = t.columns.map((c) => c.name);
-    for (const row of rows) {
-      const vals = colNames.map((col) => {
-        if (tableName === "tasks" && col === "sniper_run_id" && row[col] != null) {
-          deferredSniperLinks.push({ id: row.id, sniper_run_id: row[col] });
-          return "NULL";
-        }
-        return escapeSqlLiteral(row[col]);
-      });
-      statements.push(
-        `INSERT INTO "${tableName}" (${colNames.map((c) => `"${c}"`).join(", ")}) VALUES (${vals.join(", ")});`,
-      );
-    }
-  }
-  for (const link of deferredSniperLinks) {
+function insertChunkIntoDisposableCopy(
+  backend,
+  disposableDb,
+  tableName,
+  columns,
+  rows,
+  deferredSniperLinks,
+) {
+  if (rows.length === 0) return;
+  const colNames = columns.map((c) => c.name);
+  const quotedCols = colNames.map((c) => `"${c}"`).join(", ");
+  const statements = ["PRAGMA foreign_keys=ON;", "BEGIN;"];
+  for (const row of rows) {
+    const vals = colNames.map((col) => {
+      if (tableName === "tasks" && col === "sniper_run_id" && row[col] != null) {
+        deferredSniperLinks.push({ id: row.id, sniper_run_id: row[col] });
+        return "NULL";
+      }
+      return escapeSqlLiteral(row[col]);
+    });
     statements.push(
-      `UPDATE tasks SET sniper_run_id = ${escapeSqlLiteral(link.sniper_run_id)} WHERE id = ${escapeSqlLiteral(link.id)};`,
+      `INSERT INTO "${tableName}" (${quotedCols}) VALUES (${vals.join(", ")});`,
     );
   }
   statements.push("COMMIT;");
   execSql(backend, disposableDb, statements.join("\n"));
+}
 
+function applyDeferredSniperLinks(backend, disposableDb, deferredSniperLinks, batchSize) {
+  for (let i = 0; i < deferredSniperLinks.length; i += batchSize) {
+    const chunk = deferredSniperLinks.slice(i, i + batchSize);
+    const statements = ["PRAGMA foreign_keys=ON;", "BEGIN;"];
+    for (const link of chunk) {
+      statements.push(
+        `UPDATE tasks SET sniper_run_id = ${escapeSqlLiteral(link.sniper_run_id)} WHERE id = ${escapeSqlLiteral(link.id)};`,
+      );
+    }
+    statements.push("COMMIT;");
+    execSql(backend, disposableDb, statements.join("\n"));
+  }
+}
+
+function finalizeDisposableCopyCheck(backend, disposableDb, order, tableExportSummary) {
   const fkViolations = queryJson(
     backend,
     disposableDb,
@@ -623,7 +694,7 @@ function verifyDisposableCopyAndRollback(backend, disposableDb, schema, order, r
   const countParity = {};
   const mismatches = [];
   for (const tableName of order) {
-    const srcCount = (rawRowsByTable[tableName] || []).length;
+    const srcCount = tableExportSummary[tableName] || 0;
     const dstCount = Number(
       queryJson(backend, disposableDb, `SELECT COUNT(*) AS c FROM "${tableName}"`)[0]?.c ?? 0,
     );
@@ -632,7 +703,7 @@ function verifyDisposableCopyAndRollback(backend, disposableDb, schema, order, r
   }
 
   // Simulated rollback test on the disposable copy: insert a synthetic user,
-  // verify it exists inside tx, then ROLLBACK and prove count is unchanged.
+  // delete task_events inside tx, then ROLLBACK and prove counts are unchanged.
   const preUsers = Number(
     queryJson(backend, disposableDb, "SELECT COUNT(*) AS c FROM users")[0]?.c ?? 0,
   );
@@ -652,7 +723,7 @@ ROLLBACK;`,
     queryJson(backend, disposableDb, "SELECT COUNT(*) AS c FROM task_events")[0]?.c ?? 0,
   );
   const rollbackPreserved =
-    preUsers === postUsers && postEvents === (rawRowsByTable.task_events || []).length;
+    preUsers === postUsers && postEvents === (tableExportSummary.task_events || 0);
 
   return {
     integrity,
@@ -698,31 +769,117 @@ function main() {
       writeFileSync(path.resolve(opts.outDdl), pgDdl + "\n", "utf8");
     }
 
-    const rawRowsByTable = {};
-    const pgRowsByTable = {};
+    const tableOrderIndex = new Map(order.map((name, idx) => [name, idx]));
+    const referencedColsByTable = new Map(order.map((name) => [name, new Set()]));
+    for (const tableName of order) {
+      for (const fk of schema.tables[tableName].foreignKeys) {
+        if (referencedColsByTable.has(fk.table)) {
+          referencedColsByTable.get(fk.table).add(fk.to);
+        }
+      }
+    }
+    const referencedValues = new Map();
+    for (const [tableName, cols] of referencedColsByTable.entries()) {
+      const colMap = new Map();
+      for (const col of cols) {
+        colMap.set(col, new Set());
+      }
+      referencedValues.set(tableName, colMap);
+    }
+
+    const disposableDb = path.join(tempDir, "disposable.db");
+    initDisposableCopy(backend, disposableDb, scan.combinedSql);
+
     const tableExportSummary = {};
+    const memoryFkViolations = [];
+    const deferredFkChecks = [];
+    const deferredSniperLinks = [];
     let totalRows = 0;
 
     for (const tableName of order) {
       const t = schema.tables[tableName];
-      const rows = queryJson(backend, sourceDb, `SELECT * FROM "${tableName}"`);
-      rawRowsByTable[tableName] = rows;
-      pgRowsByTable[tableName] = rows.map((r) =>
-        convertRowForPostgres(tableName, r, t.columns),
+      const refColMap = referencedValues.get(tableName);
+      const tableIdx = tableOrderIndex.get(tableName);
+      tableExportSummary[tableName] = 0;
+
+      forEachTableChunk(
+        backend,
+        sourceDb,
+        tableName,
+        t.columns,
+        EXPORT_BATCH_SIZE,
+        (batch) => {
+          for (const row of batch) {
+            const converted = convertRowForPostgres(tableName, row, t.columns);
+            for (const [refCol, valueSet] of refColMap.entries()) {
+              const refVal = converted[refCol];
+              if (refVal !== null && refVal !== undefined) {
+                valueSet.add(refVal);
+              }
+            }
+            for (const fk of t.foreignKeys) {
+              const val = converted[fk.from];
+              if (val === null || val === undefined) continue;
+              const targetIdx = tableOrderIndex.get(fk.table);
+              if (targetIdx !== undefined && targetIdx < tableIdx) {
+                const parentSet = referencedValues.get(fk.table)?.get(fk.to);
+                if (!parentSet || !parentSet.has(val)) {
+                  memoryFkViolations.push({
+                    table: tableName,
+                    column: fk.from,
+                    value: val,
+                    references: `${fk.table}(${fk.to})`,
+                  });
+                }
+              } else {
+                deferredFkChecks.push({
+                  table: tableName,
+                  column: fk.from,
+                  value: val,
+                  targetTable: fk.table,
+                  targetColumn: fk.to,
+                });
+              }
+            }
+          }
+
+          insertChunkIntoDisposableCopy(
+            backend,
+            disposableDb,
+            tableName,
+            t.columns,
+            batch,
+            deferredSniperLinks,
+          );
+          tableExportSummary[tableName] += batch.length;
+          totalRows += batch.length;
+        },
       );
-      tableExportSummary[tableName] = rows.length;
-      totalRows += rows.length;
     }
 
-    const memoryFkViolations = validateForeignKeysInMemory(schema, pgRowsByTable);
-    const disposableDb = path.join(tempDir, "disposable.db");
-    const disposableCheck = verifyDisposableCopyAndRollback(
+    for (const check of deferredFkChecks) {
+      const parentSet = referencedValues.get(check.targetTable)?.get(check.targetColumn);
+      if (!parentSet || !parentSet.has(check.value)) {
+        memoryFkViolations.push({
+          table: check.table,
+          column: check.column,
+          value: check.value,
+          references: `${check.targetTable}(${check.targetColumn})`,
+        });
+      }
+    }
+
+    applyDeferredSniperLinks(
       backend,
       disposableDb,
-      schema,
+      deferredSniperLinks,
+      EXPORT_BATCH_SIZE,
+    );
+    const disposableCheck = finalizeDisposableCopyCheck(
+      backend,
+      disposableDb,
       order,
-      rawRowsByTable,
-      scan.combinedSql,
+      tableExportSummary,
     );
 
     const ok =
