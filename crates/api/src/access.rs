@@ -40,7 +40,18 @@ pub async fn require_workspace(
     workspace_id: &str,
     permission: WorkspacePermission,
 ) -> ApiResult<()> {
-    let ws = repo::workspaces::get_workspace(&state.db, workspace_id)
+    require_workspace_db(&state.db, user, workspace_id, permission).await
+}
+
+/// [`require_workspace`] for callers without request state (background
+/// dispatch such as notification rules).
+pub async fn require_workspace_db(
+    db: &sqlx::SqlitePool,
+    user: &CurrentUser,
+    workspace_id: &str,
+    permission: WorkspacePermission,
+) -> ApiResult<()> {
+    let ws = repo::workspaces::get_workspace(db, workspace_id)
         .await
         .map_err(|e| match e {
             secuscan_db::DbError::NotFound(_) => hidden(),
@@ -65,7 +76,7 @@ pub async fn require_workspace(
             _ => Err(hidden()),
         };
     }
-    let role = repo::collab::member_role(&state.db, workspace_id, &user.0.id).await?;
+    let role = repo::collab::member_role(db, workspace_id, &user.0.id).await?;
     match (permission, role.as_deref()) {
         (WorkspacePermission::Read, Some("owner" | "editor" | "viewer")) => Ok(()),
         (WorkspacePermission::Write, Some("owner" | "editor")) if user.0.role != "viewer" => Ok(()),
@@ -84,11 +95,22 @@ pub async fn require_resource(
     created_by: &str,
     permission: WorkspacePermission,
 ) -> ApiResult<()> {
+    require_resource_db(&state.db, user, workspace_id, created_by, permission).await
+}
+
+/// [`require_resource`] for callers without request state.
+pub async fn require_resource_db(
+    db: &sqlx::SqlitePool,
+    user: &CurrentUser,
+    workspace_id: Option<&str>,
+    created_by: &str,
+    permission: WorkspacePermission,
+) -> ApiResult<()> {
     match workspace_id {
         None => require_owner(user, created_by),
         Some(id) => {
-            require_workspace(state, user, id, permission).await?;
-            let ws = repo::workspaces::get_workspace(&state.db, id).await?;
+            require_workspace_db(db, user, id, permission).await?;
+            let ws = repo::workspaces::get_workspace(db, id).await?;
             if ws.access_mode == "shared" {
                 require_owner(user, created_by)?;
             }

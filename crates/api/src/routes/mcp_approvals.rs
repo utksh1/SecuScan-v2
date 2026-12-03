@@ -54,6 +54,15 @@ fn request_hash(req: &StartTaskRequest, admitted: &Admitted) -> String {
         "preset": req.preset,
         "workspace_id": req.workspace_id,
         "auth_profile_id": req.auth_profile_id,
+        // Where results are pushed is part of the approved scope: an agent
+        // must not be able to add a raw_json callback to an arbitrary URL.
+        // (The HMAC secret is excluded: it changes the signing key, not
+        // where the data goes.)
+        "report_callback": req.report_callback.as_ref().map(|cb| json!({
+            "url": cb.url,
+            "format": cb.format,
+        })),
+        "max_scan_time_minutes": req.max_scan_time_minutes,
     });
     sha256_hex(&document.to_string())
 }

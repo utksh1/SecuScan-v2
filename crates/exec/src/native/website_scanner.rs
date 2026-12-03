@@ -731,11 +731,7 @@ fn header_map(h: &reqwest::header::HeaderMap) -> BTreeMap<String, String> {
 }
 
 fn truncate(s: &str, n: usize) -> String {
-    if s.len() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", &s[..n])
-    }
+    super::truncate_with_ellipsis(s, n)
 }
 
 fn uuid_like() -> String {
@@ -920,6 +916,19 @@ fn input_name_re() -> &'static regex::Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_never_splits_a_multibyte_char() {
+        // "é" is 2 bytes; a cut at an odd byte offset used to panic
+        // (`&s[..n]` on a non-char boundary) and kill the whole scan task.
+        let page = "é".repeat(500);
+        for n in [399, 400, 401, 599, 600, 601, 799, 800] {
+            let t = truncate(&page, n);
+            assert!(t.ends_with('…'));
+            assert!(t.len() <= n + '…'.len_utf8());
+        }
+        assert_eq!(truncate("short", 400), "short");
+    }
 
     #[test]
     fn join_and_query() {

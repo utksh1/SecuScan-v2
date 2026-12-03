@@ -213,6 +213,54 @@ pub(crate) fn get_i64_or(
     inputs.get(key).and_then(|v| v.as_i64()).unwrap_or(default)
 }
 
+/// Longest prefix of `s` that is at most `max_bytes` long and ends on a
+/// UTF-8 char boundary. Remote data (pages, banners, JSON) is routinely
+/// multibyte; slicing it with `&s[..n]` panics mid-codepoint and kills the
+/// scan task. (`str::floor_char_boundary` is newer than our MSRV.)
+pub(crate) fn prefix_at_most(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// `prefix_at_most` plus a trailing ellipsis when anything was cut.
+pub(crate) fn truncate_with_ellipsis(s: &str, max_bytes: usize) -> String {
+    let p = prefix_at_most(s, max_bytes);
+    if p.len() == s.len() {
+        s.to_string()
+    } else {
+        format!("{p}…")
+    }
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::{prefix_at_most, truncate_with_ellipsis};
+
+    #[test]
+    fn prefix_respects_char_boundaries() {
+        assert_eq!(prefix_at_most("abc", 10), "abc");
+        assert_eq!(prefix_at_most("abc", 2), "ab");
+        assert_eq!(prefix_at_most("é", 1), ""); // 2-byte char, cut inside
+        assert_eq!(prefix_at_most("aé", 2), "a");
+        assert_eq!(prefix_at_most("日本", 4), "日"); // 3-byte chars
+        assert_eq!(prefix_at_most("\u{FFFD}x", 2), ""); // lossy-UTF-8 marker
+        assert_eq!(prefix_at_most("", 0), "");
+    }
+
+    #[test]
+    fn ellipsis_only_when_cut() {
+        assert_eq!(truncate_with_ellipsis("abc", 3), "abc");
+        assert_eq!(truncate_with_ellipsis("abcd", 3), "abc…");
+        assert_eq!(truncate_with_ellipsis("ééé", 3), "é…");
+    }
+}
+
 #[cfg(test)]
 mod oob_ctx_tests {
     use super::OobCtx;

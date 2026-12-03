@@ -5,6 +5,9 @@ use secuscan_api::{build_app, seed, state::AppState};
 use secuscan_core::PluginRegistry;
 use std::sync::Arc;
 
+/// A worker whose heartbeat (every 10s) is older than this is dead.
+const WORKER_HEARTBEAT_TIMEOUT_SECS: i64 = 120;
+
 #[tokio::main]
 async fn main() {
     secuscan_exec::init_tls();
@@ -47,13 +50,26 @@ async fn main() {
     seed::seed_admin(&db, &config).await;
 
     // Tasks left queued/running by a previous process cannot resume — fail
-    // them explicitly so the UI never shows zombie scans.
-    match secuscan_db::repo::tasks::fail_orphans(
-        &db,
-        "server restarted while the task was queued or running",
-    )
-    .await
-    {
+    // them explicitly so the UI never shows zombie scans. In `workers` mode
+    // the API is not the executor: queued tasks are waiting for workers and
+    // tasks on live workers are healthy, so only fail running tasks whose
+    // worker stopped heartbeating (failing everything destroyed the queue
+    // on every API restart).
+    let orphan_sweep = if config.exec_mode == "workers" {
+        secuscan_db::repo::tasks::fail_orphans_workers_mode(
+            &db,
+            "worker stopped heartbeating while the task was running",
+            WORKER_HEARTBEAT_TIMEOUT_SECS,
+        )
+        .await
+    } else {
+        secuscan_db::repo::tasks::fail_orphans(
+            &db,
+            "server restarted while the task was queued or running",
+        )
+        .await
+    };
+    match orphan_sweep {
         Ok(n) if n > 0 => tracing::warn!("marked {n} orphaned task(s) as failed at startup"),
         Ok(_) => {}
         Err(e) => tracing::error!("orphan sweep failed: {e}"),
@@ -113,10 +129,14 @@ async fn main() {
 
     // Sprint 4 (#34) — distributed execution bookkeeping: release claims
     // held by dead workers and prune the fleet registry.
-    if let Err(e) = secuscan_db::repo::tasks::release_stale_claims(&db, 120).await {
+    if let Err(e) =
+        secuscan_db::repo::tasks::release_stale_claims(&db, WORKER_HEARTBEAT_TIMEOUT_SECS).await
+    {
         tracing::warn!("stale claim release failed: {e}");
     }
-    if let Err(e) = secuscan_db::repo::misc::prune_dead_workers(&db, 120).await {
+    if let Err(e) =
+        secuscan_db::repo::misc::prune_dead_workers(&db, WORKER_HEARTBEAT_TIMEOUT_SECS).await
+    {
         tracing::warn!("worker prune failed: {e}");
     }
     let state = Arc::new(AppState {
@@ -126,6 +146,37 @@ async fn main() {
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
         tasks,
     });
+
+    // Sprint 4 (#34): the stale-claim sweep used to run only at startup, so
+    // a worker dying while the API was up left its tasks claimed/running
+    // forever. Run it periodically in workers mode.
+    if config.exec_mode == "workers" {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let t = WORKER_HEARTBEAT_TIMEOUT_SECS;
+                if let Err(e) = secuscan_db::repo::tasks::release_stale_claims(&db, t).await {
+                    tracing::warn!("stale claim release failed: {e}");
+                }
+                match secuscan_db::repo::tasks::fail_orphans_workers_mode(
+                    &db,
+                    "worker stopped heartbeating while the task was running",
+                    t,
+                )
+                .await
+                {
+                    Ok(n) if n > 0 => tracing::warn!("failed {n} task(s) held by dead workers"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("dead-worker task sweep failed: {e}"),
+                }
+                if let Err(e) = secuscan_db::repo::misc::prune_dead_workers(&db, t).await {
+                    tracing::warn!("worker prune failed: {e}");
+                }
+            }
+        });
+    }
 
     // Recurring-scan scheduler: one background worker processing due
     // schedules on a fixed tick.

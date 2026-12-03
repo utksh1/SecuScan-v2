@@ -14,7 +14,7 @@ COPY crates ./crates
 # Compile-time include_str! dependencies (OpenAPI used by API and CLI).
 COPY docs ./docs
 COPY plugins ./plugins
-RUN cargo build --release --bin secuscan-server --bin secuscan
+RUN cargo build --release --bin secuscan-server --bin secuscan --bin secuscan-oob-dns
 
 FROM debian:bookworm-slim AS runtime
 # ca-certificates for HTTPS scanning; tini for correct signal handling.
@@ -26,6 +26,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=backend /build/target/release/secuscan-server ./secuscan-server
 COPY --from=backend /build/target/release/secuscan ./secuscan
+# Optional DNS OOB receiver (compose profile "oob-dns").
+COPY --from=backend /build/target/release/secuscan-oob-dns ./secuscan-oob-dns
 COPY --from=backend /build/plugins ./plugins
 COPY --from=frontend /build/dist ./frontend/dist
 

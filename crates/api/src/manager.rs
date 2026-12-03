@@ -134,7 +134,12 @@ impl TaskManager {
             mgr.cleanup(&task_id).await;
             return;
         }
-        tokio::spawn(async move {
+        // Clones for the panic supervisor (the body moves the originals).
+        let guard_mgr = Arc::clone(&mgr);
+        let guard_task = task.clone();
+        let guard_id = task_id.clone();
+        let guard_sink = sink.clone();
+        let body = tokio::spawn(async move {
             let started = std::time::Instant::now();
             // Wait for the global slot and the plugin slot, cancellably.
             let _global_permit = tokio::select! {
@@ -280,6 +285,37 @@ impl TaskManager {
             .await;
             mgr.cleanup(&task_id).await;
         });
+        // A panic anywhere in the body (scanner, parser, finish path) would
+        // otherwise skip finish_task/cleanup: the row stays `running`
+        // forever, the cancel token leaks, and live consoles never get a
+        // `finished` frame. Supervise the handle and fail the task instead.
+        tokio::spawn(recover_if_panicked(body, move |msg| async move {
+            tracing::error!("task {} panicked: {msg}", guard_task.id);
+            let err = format!("internal error: scanner crashed ({msg})");
+            guard_mgr
+                .finish_task(
+                    &guard_task,
+                    FinishOutcome {
+                        status: TaskStatus::Failed,
+                        error: Some(err.as_str()),
+                        findings: &[],
+                        output: "",
+                        output_truncated: false,
+                        exit_code: None,
+                        stats_json: String::new(),
+                        status_detail: Some("internal_error"),
+                        plugin_version: None,
+                    },
+                )
+                .await;
+            guard_sink
+                .emit(TaskEvent::Finished {
+                    status: TaskStatus::Failed,
+                    exit_code: None,
+                })
+                .await;
+            guard_mgr.cleanup(&guard_id).await;
+        }));
     }
 
     async fn finish_task(&self, task: &TaskRow, o: FinishOutcome<'_>) {
@@ -389,9 +425,11 @@ impl TaskManager {
         // Sprint 2.2 (#25) — auto-diff for scheduled runs: the killer
         // monitoring loop. A scheduled occurrence that completed diffs
         // itself against the previous completed run of the same
-        // plugin+target; the summary rides the task events and feeds the
-        // (previously dead) "diff" notification trigger, which fires only
-        // when something actually changed (new or regressed findings).
+        // plugin+target; the summary feeds the "diff" notification trigger,
+        // which fires only when something actually changed (new or
+        // regressed findings). Computed BEFORE tasks::finish so this run can
+        // never be picked as its own baseline.
+        let mut diff_to_notify: Option<serde_json::Value> = None;
         if task.schedule_id.is_some() && o.status == TaskStatus::Completed {
             match crate::routes::diff::compute_scheduled_diff(&self.pool, task).await {
                 Some((baseline, summary)) => {
@@ -407,12 +445,7 @@ impl TaskManager {
                         summary["improved"].as_i64().unwrap_or(0),
                     );
                     if new_n > 0 || reg_n > 0 {
-                        if let Err(e) =
-                            crate::notifications_engine::fire_diff_rules(&self.pool, task, &summary)
-                                .await
-                        {
-                            tracing::warn!("diff notification dispatch failed: {e}");
-                        }
+                        diff_to_notify = Some(summary);
                     }
                 }
                 None => {
@@ -424,36 +457,10 @@ impl TaskManager {
             }
         }
 
-        // v3.0.0 — fire notification rules for this task + its findings.
-        if let Err(e) =
-            crate::notifications_engine::fire_for_task(&self.pool, task, o.findings).await
-        {
-            tracing::warn!("notification dispatch for task {} failed: {e}", task.id);
-        }
-
-        // Sprint 2.1 (#24): scan-completion callback (push instead of poll).
-        // Configured at launch via `report_callback`; delivered with the
-        // same HMAC-signing + SSRF guard as notification webhooks.
-        if let Ok(opts) = serde_json::from_str::<serde_json::Value>(&task.options_json) {
-            if let Some(cb) = opts.get("report_callback").filter(|v| !v.is_null()) {
-                let pool = self.pool.clone();
-                let cb = cb.clone();
-                let task_id = task.id.clone();
-                tokio::spawn(async move {
-                    // Findings are already persisted at this point — load the
-                    // rows so the callback carries DB truth (incl. triage).
-                    let findings = secuscan_db::repo::findings::list_all_for_task(&pool, &task_id)
-                        .await
-                        .unwrap_or_default();
-                    if let Err(e) =
-                        crate::report_callback::deliver(&pool, &task_id, &cb, &findings).await
-                    {
-                        tracing::warn!("report_callback for task {task_id} failed: {e}");
-                    }
-                });
-            }
-        }
-
+        // Persist the terminal state FIRST. Notification triggers and the
+        // completion callback must see the real outcome (they used to get
+        // the spawn-time row, status "queued", so `scan_status` triggers
+        // never matched), and slow webhooks must not delay finalization.
         if let Err(e) = repo::tasks::finish(
             &self.pool,
             &task.id,
@@ -471,6 +478,49 @@ impl TaskManager {
         {
             tracing::error!("failed to finalize task {}: {e}", task.id);
         }
+
+        // Outbound dispatch (diff rules, v3.0.0 notification rules, Sprint
+        // 2.1 #24 completion callback) runs detached: each webhook can take
+        // up to 15s, and this path still holds the task's scan slots.
+        let pool = self.pool.clone();
+        let task_id = task.id.clone();
+        let findings = o.findings.to_vec();
+        tokio::spawn(async move {
+            let final_task = match repo::tasks::get(&pool, &task_id).await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!("notification dispatch: reload task {task_id} failed: {e}");
+                    return;
+                }
+            };
+            if let Some(summary) = diff_to_notify {
+                if let Err(e) =
+                    crate::notifications_engine::fire_diff_rules(&pool, &final_task, &summary).await
+                {
+                    tracing::warn!("diff notification dispatch failed: {e}");
+                }
+            }
+            if let Err(e) =
+                crate::notifications_engine::fire_for_task(&pool, &final_task, &findings).await
+            {
+                tracing::warn!("notification dispatch for task {task_id} failed: {e}");
+            }
+            // Completion callback: configured at launch via `report_callback`;
+            // same HMAC signing + SSRF guard as notification webhooks.
+            let cb = serde_json::from_str::<serde_json::Value>(&final_task.options_json)
+                .ok()
+                .and_then(|opts| opts.get("report_callback").cloned())
+                .filter(|v| !v.is_null());
+            if let Some(cb) = cb {
+                // Findings are persisted — send DB truth (incl. triage).
+                let rows = secuscan_db::repo::findings::list_all_for_task(&pool, &task_id)
+                    .await
+                    .unwrap_or_default();
+                if let Err(e) = crate::report_callback::deliver(&pool, &task_id, &cb, &rows).await {
+                    tracing::warn!("report_callback for task {task_id} failed: {e}");
+                }
+            }
+        });
     }
 
     async fn cleanup(&self, task_id: &str) {
@@ -552,5 +602,65 @@ fn event_level(e: &TaskEvent) -> &'static str {
         TaskEvent::Error(_) => "error",
         TaskEvent::Progress { .. } => "progress",
         TaskEvent::Finished { .. } => "finished",
+    }
+}
+
+/// Await `body`; if it panicked, run `recover` with the panic message.
+/// (A cancelled/aborted body is not a panic and is left alone.)
+async fn recover_if_panicked<F, Fut>(body: tokio::task::JoinHandle<()>, recover: F)
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if let Err(e) = body.await {
+        if e.is_panic() {
+            let payload = e.into_panic();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".into());
+            recover(msg).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod panic_supervisor_tests {
+    use super::recover_if_panicked;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn recovers_with_message_when_body_panics() {
+        let seen = Arc::new(Mutex::new(None::<String>));
+        let s2 = Arc::clone(&seen);
+        let body = tokio::spawn(async { panic!("byte index 7 is not a char boundary") });
+        recover_if_panicked(body, move |m| async move {
+            *s2.lock().unwrap() = Some(m);
+        })
+        .await;
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some("byte index 7 is not a char boundary")
+        );
+    }
+
+    #[tokio::test]
+    async fn does_nothing_when_body_completes_or_is_aborted() {
+        let called = Arc::new(Mutex::new(0));
+        for abort in [false, true] {
+            let c = Arc::clone(&called);
+            let body = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            });
+            if abort {
+                body.abort();
+            }
+            recover_if_panicked(body, move |_| async move {
+                *c.lock().unwrap() += 1;
+            })
+            .await;
+        }
+        assert_eq!(*called.lock().unwrap(), 0);
     }
 }

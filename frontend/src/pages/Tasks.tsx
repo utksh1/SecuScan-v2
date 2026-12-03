@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Search, Trash2, RotateCcw, Ban } from 'lucide-react'
 import { request } from '@/api/client'
@@ -22,6 +22,22 @@ export function TasksPage() {
   const status = params.get('status') ?? 'all'
   const search = params.get('search') ?? ''
 
+  // The box edits local state; the URL (and so the query) follows after a
+  // pause. Previously each keystroke changed the query key and the page
+  // early-returned a spinner, remounting the input and losing focus.
+  const [searchDraft, setSearchDraft] = useState(search)
+  useEffect(() => setSearchDraft(search), [search])
+  useEffect(() => {
+    if (searchDraft === search) return
+    const id = setTimeout(() => {
+      const next = new URLSearchParams(params)
+      if (searchDraft) next.set('search', searchDraft)
+      else next.delete('search')
+      setParams(next, { replace: true })
+    }, 300)
+    return () => clearTimeout(id)
+  }, [searchDraft, search, params, setParams])
+
   const { data, isLoading, error } = useQuery({
     queryKey: ['tasks', status, search, scopeParam],
     queryFn: () => {
@@ -32,6 +48,8 @@ export function TasksPage() {
       qs.set('limit', '100')
       return request<{ items: Task[]; total: number }>(`/tasks?${qs.toString()}`)
     },
+    // Keep the current rows (and the mounted search box) while refetching.
+    placeholderData: keepPreviousData,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? []
       const anyActive = items.some((t) => t.status === 'running' || t.status === 'queued')
@@ -71,13 +89,8 @@ export function TasksPage() {
           <input
             className="input pl-9"
             placeholder="Search target or scanner…"
-            value={search}
-            onChange={(e) => {
-              const next = new URLSearchParams(params)
-              if (e.target.value) next.set('search', e.target.value)
-              else next.delete('search')
-              setParams(next, { replace: true })
-            }}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
           />
         </div>
         <div className="flex gap-1.5">

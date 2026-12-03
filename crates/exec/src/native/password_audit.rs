@@ -64,7 +64,12 @@ impl NativeScanner for PasswordAuditScanner {
 
         // Sprint 2.3 (#27): network protocol audit — native clients for the
         // text-friendly protocols; hydra for the binary ones (SSH/SMB/RDP/VNC).
-        if let Some((host, port)) = parse_protocol_target(&target, protocol) {
+        // Only genuine wire protocols go to the native engine; http-basic
+        // (the default) is handled by the HTTP path below.
+        let native = is_native_protocol(protocol)
+            .then(|| parse_protocol_target(&target, protocol))
+            .flatten();
+        if let Some((host, port)) = native {
             return run_protocol_audit(
                 protocol,
                 &host,
@@ -351,6 +356,73 @@ mod tests {
         assert!(fs[0].title.contains("admin:admin"));
     }
 
+    /// Minimal HTTP server: 401 + WWW-Authenticate unless the request
+    /// carries `Authorization: Basic <admin:admin>`.
+    async fn basic_auth_server() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let mut n = 0;
+                    while n < buf.len() {
+                        match sock.read(&mut buf[n..]).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(k) => n += k,
+                        }
+                        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let ok = req.contains("authorization: basic ywrtaw46ywrtaw4=");
+                    let resp = if ok {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    } else {
+                        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"t\"\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// Regression (4.13.0): "http-basic" - the default and documented mode -
+    /// was in PROTOCOL_PORTS, so parse_protocol_target diverted it into the
+    /// native-protocol engine, which has no http-basic client: every attempt
+    /// "failed with a connection error" and nothing was ever found.
+    #[tokio::test]
+    async fn default_http_basic_mode_finds_valid_credentials() {
+        let port = basic_auth_server().await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(1024);
+        let ctx = NativeCtx {
+            sink: crate::events::EventSink::new(uuid::Uuid::new_v4(), tx),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            timeout: std::time::Duration::from_secs(30),
+            auth: None,
+            oob: None,
+        };
+        let inputs: BTreeMap<String, serde_json::Value> = [(
+            "target".to_string(),
+            json!(format!("http://127.0.0.1:{port}/")),
+        )]
+        .into_iter()
+        .collect();
+        let findings = PasswordAuditScanner.run(&inputs, &ctx).await.unwrap();
+        assert!(
+            findings.iter().any(|f| f.title.contains("admin:admin")),
+            "expected admin:admin to be found: {:?}",
+            findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+        );
+    }
+
     #[tokio::test]
     async fn basic_auth_matches_rfc() {
         assert_eq!(basic_auth("admin", "admin"), "YWRtaW46YWRtaW4=");
@@ -388,8 +460,13 @@ const PROTOCOL_PORTS: &[(&str, u16)] = &[
     ("docker", 2375),
     ("winrm", 5985),
     ("stomp", 61613),
-    ("http-basic", 80),
 ];
+
+/// Wire protocols handled by the native engine (`try_protocol`). HTTP
+/// modes (http-basic, http-form) are not in this set.
+fn is_native_protocol(protocol: &str) -> bool {
+    PROTOCOL_PORTS.iter().any(|(p, _)| *p == protocol)
+}
 
 /// Parse "host[:port]" (or URL) plus the protocol name into (host, port),
 /// falling back to the protocol's default port.
@@ -644,9 +721,11 @@ mod protocol_tests {
             "docker",
             "winrm",
             "stomp",
-            "http-basic",
         ] {
             assert!(supported.contains(&proto), "{proto} in port map");
         }
+        // HTTP modes must never be routed to the wire-protocol engine.
+        assert!(!is_native_protocol("http-basic"));
+        assert!(!is_native_protocol("http-form"));
     }
 }

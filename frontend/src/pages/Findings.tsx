@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useQuery,
+  useMutation,
+  useQueryClient,
+  keepPreviousData,
+} from '@tanstack/react-query'
 import { useSearchParams, Link, useNavigate } from 'react-router-dom'
 import { Search, ChevronRight, Zap, Ban } from 'lucide-react'
 import { request, sniperApi } from '@/api/client'
@@ -9,6 +15,7 @@ import { Spinner, ErrorNote, EmptyState } from '@/components/ui'
 import { cn, SEVERITY_ORDER, ANALYST_STATUS_LABEL, KIND_LABEL } from '@/utils/format'
 import { useAuth } from '@/auth/AuthContext'
 import { useWorkspace } from '@/auth/WorkspaceContext'
+import { useToast } from '@/components/Toast'
 
 const SEVERITIES = [...SEVERITY_ORDER]
 const TRIAGE: AnalystStatus[] = ['new', 'confirmed', 'needs_review', 'false_positive', 'accepted_risk', fixed()]
@@ -23,14 +30,31 @@ export function FindingsPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { user } = useAuth()
-  // Sprint 2.1: bulk selection + keyset-paginated accumulation.
+  const toast = useToast()
+  // Failed actions used to be silent; surface them.
+  const reportError = (title: string) => (err: Error) =>
+    toast.push({ title, description: err.message })
+  // Sprint 2.1: bulk selection.
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [accumulated, setAccumulated] = useState<Finding[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
   const severity = params.getAll('severity')
   const status = params.get('analyst_status') ?? ''
   const kind = params.get('kind') ?? ''
   const search = params.get('search') ?? ''
+
+  // The search box edits local state; the URL (and so the query) follows
+  // after a short pause, so each keystroke does not refetch.
+  const [searchDraft, setSearchDraft] = useState(search)
+  useEffect(() => setSearchDraft(search), [search])
+  useEffect(() => {
+    if (searchDraft === search) return
+    const id = setTimeout(() => {
+      const next = new URLSearchParams(params)
+      if (searchDraft) next.set('search', searchDraft)
+      else next.delete('search')
+      setParams(next, { replace: true })
+    }, 300)
+    return () => clearTimeout(id)
+  }, [searchDraft, search, params, setParams])
 
   const qs = new URLSearchParams()
   severity.forEach((s) => qs.append('severity', s))
@@ -40,32 +64,31 @@ export function FindingsPage() {
   qs.set('workspace_id', scopeParam)
   qs.set('limit', '200')
 
-  if (cursor) qs.set('cursor', cursor)
-
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['findings', qs.toString()],
-    queryFn: () =>
-      request<{ items: Finding[]; total: number; next_cursor?: string | null }>(
-        `/findings?${qs.toString()}`,
-      ),
-  })
-
-  // Accumulate pages when loading more; reset when the filter set changes.
-  const filterKey = `${severity.join(',')}|${status}|${kind}|${search}|${scopeParam}`
-  useEffect(() => {
-    setAccumulated([])
-    setCursor(null)
-    setSelected(new Set())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey])
-  useEffect(() => {
-    if (!data) return
-    setAccumulated((prev) => {
-      const seen = new Set(prev.map((p) => p.id))
-      return [...prev, ...data.items.filter((i) => !seen.has(i.id))]
+  // Keyset pagination: one query per filter set, pages fetched only on
+  // "Load more" (the cursor is the page param, not part of the key). The
+  // old version fed next_cursor back into the query key from an effect, so
+  // it fetched every page on its own and looped back to page 1. Rows are
+  // derived from the query data, so a refetch after triage replaces them.
+  const filterKey = qs.toString()
+  const { data, isLoading, error, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    useInfiniteQuery({
+      queryKey: ['findings', filterKey],
+      initialPageParam: null as string | null,
+      queryFn: ({ pageParam }) => {
+        const page = new URLSearchParams(filterKey)
+        if (pageParam) page.set('cursor', pageParam)
+        return request<{ items: Finding[]; total: number; next_cursor?: string | null }>(
+          `/findings?${page.toString()}`,
+        )
+      },
+      getNextPageParam: (last) => last.next_cursor ?? undefined,
+      // Keep showing the current rows (and the mounted search box) while a
+      // new filter loads.
+      placeholderData: keepPreviousData,
     })
-    setCursor(data.next_cursor ?? null)
-  }, [data])
+
+  // A new filter set starts with an empty selection.
+  useEffect(() => setSelected(new Set()), [filterKey])
 
   const triageMut = useMutation({
     mutationFn: ({
@@ -88,6 +111,7 @@ export function FindingsPage() {
         },
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['findings'] }),
+    onError: reportError('Triage update failed'),
   })
 
   // v3.1.2 — Launch Sniper against a finding. The Auto-Exploiter picks
@@ -101,6 +125,7 @@ export function FindingsPage() {
       qc.invalidateQueries({ queryKey: ['sniper-runs'] })
       navigate('/sniper')
     },
+    onError: reportError('Could not launch Sniper'),
   })
 
   const bulkMut = useMutation({
@@ -110,6 +135,7 @@ export function FindingsPage() {
       setSelected(new Set())
       qc.invalidateQueries({ queryKey: ['findings'] })
     },
+    onError: reportError('Bulk triage failed'),
   })
 
   const canTriage = user?.role === 'admin' || user?.role === 'scanner'
@@ -129,8 +155,8 @@ export function FindingsPage() {
   if (isLoading) return <Spinner label="Loading findings…" />
   if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
 
-  const items = accumulated.length > 0 ? accumulated : (data?.items ?? [])
-  const nextCursor = data?.next_cursor ?? null
+  const items = (data?.pages ?? []).flatMap((p) => p.items)
+  const total = data?.pages[0]?.total ?? 0
 
   function toggleSelect(id: string) {
     setSelected((prev) => {
@@ -186,13 +212,8 @@ export function FindingsPage() {
           <input
             className="input pl-9"
             placeholder="Search title or description…"
-            value={search}
-            onChange={(e) => {
-              const next = new URLSearchParams(params)
-              if (e.target.value) next.set('search', e.target.value)
-              else next.delete('search')
-              setParams(next, { replace: true })
-            }}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -232,7 +253,7 @@ export function FindingsPage() {
       </div>
 
       <div className="text-xs text-slate-400">
-        {data?.total ?? 0} finding(s){items.length < (data?.total ?? 0) && ` · showing first ${items.length}`}
+        {total} finding(s){items.length < total && ` · showing first ${items.length}`}
       </div>
 
       {items.length === 0 ? (
@@ -300,14 +321,15 @@ export function FindingsPage() {
           </table>
         </div>
       )}
-      {nextCursor && items.length > 0 && (
+      {hasNextPage && items.length > 0 && (
         <div className="text-center">
           <button
             className="btn-secondary"
-            onClick={() => setCursor(nextCursor)}
+            onClick={() => void fetchNextPage()}
+            disabled={isFetchingNextPage}
             data-testid="load-more"
           >
-            Load more ({(data?.total ?? 0) - items.length} remaining)
+            {isFetchingNextPage ? 'Loading…' : `Load more (${total - items.length} remaining)`}
           </button>
         </div>
       )}

@@ -279,7 +279,7 @@ fn render_rdata(msg: &[u8], rtype: u16, rdstart: usize, rdata: &[u8]) -> Result<
             let (target, _) = parse_name(msg, rdstart + 6)?;
             Ok(format!("{prio} {weight} {port} {target}"))
         }
-        rtype::CAA if !rdata.is_empty() => {
+        rtype::CAA if rdata.len() >= 2 => {
             let flag = rdata[0];
             let tag_len = rdata[1] as usize;
             if 2 + tag_len > rdata.len() {
@@ -466,6 +466,21 @@ pub async fn resolve_mx(domain: &str) -> Result<Vec<DnsRecord>, DnsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caa_with_short_rdata_does_not_panic() {
+        // `!rdata.is_empty()` admitted a 1-byte CAA, then rdata[1] panicked;
+        // a hostile resolver could crash any DNS-using scan with it.
+        // Too short to parse: rendered as raw hex like any malformed record.
+        for short in [&[][..], &[0][..]] {
+            let r = render_rdata(&[], rtype::CAA, 0, short).unwrap();
+            assert!(r.ends_with("(unrendered)"), "{r}");
+        }
+        assert_eq!(
+            render_rdata(&[], rtype::CAA, 0, b"\x00\x05issueletsencrypt.org").unwrap(),
+            "0 issue \"letsencrypt.org\""
+        );
+    }
     use tokio::net::UdpSocket;
 
     /// Encode a domain name in wire format (test-side mirror of encode_name).
