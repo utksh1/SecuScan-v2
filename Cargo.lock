@@ -2762,6 +2762,7 @@ dependencies = [
  "hex",
  "hmac",
  "jsonwebtoken",
+ "libc",
  "rand 0.8.8",
  "regex",
  "reqwest",
@@ -2825,7 +2826,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
- "tracing",
  "url",
 ]
 
@@ -2897,17 +2897,13 @@ dependencies = [
  "axum",
  "clap",
  "reqwest",
- "secuscan-core",
- "secuscan-db",
  "serde",
  "serde_json",
- "sqlx",
  "tokio",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

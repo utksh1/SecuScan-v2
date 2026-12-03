@@ -3,6 +3,7 @@ name = "secuscan-api"
 description = "SecuScan v2 HTTP API server (axum)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -46,6 +47,9 @@ reqwest = { workspace = true }
 rust_xlsxwriter = { workspace = true }
 docx-rs = { workspace = true }
 genpdf = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

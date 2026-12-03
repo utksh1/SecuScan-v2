@@ -8,6 +8,8 @@ pub mod error;
 pub mod manager;
 pub mod mcp_key_scope;
 pub mod notifications_engine;
+pub mod rate_limit;
+pub mod report_callback;
 pub mod report_jobs;
 pub mod reports_render;
 pub mod robot_runtime;
@@ -17,8 +19,6 @@ pub mod seed;
 pub mod sniper_engine;
 pub mod state;
 pub mod static_files;
-pub mod rate_limit;
-pub mod report_callback;
 pub mod vpn_manager;
 
 use crate::state::SharedState;

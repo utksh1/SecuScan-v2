@@ -78,9 +78,8 @@ async fn create(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     user.require_scanner()?;
     validate_name(&req.name)?;
-    const VALID_FREQUENCIES: &[&str] = &[
-        "hourly", "daily", "weekly", "monthly", "quarterly", "once",
-    ];
+    const VALID_FREQUENCIES: &[&str] =
+        &["hourly", "daily", "weekly", "monthly", "quarterly", "once"];
     if let Some(f) = &req.frequency {
         if !VALID_FREQUENCIES.contains(&f.as_str()) {
             return Err(ApiError::BadRequest(format!(
@@ -104,7 +103,7 @@ async fn create(
         report_callback: None,
         workspace_id: req.workspace_id.clone(),
         max_scan_time_minutes: None,
-};
+    };
     let admitted = admit_request(&state, &user, &task_req).await?;
 
     let row = repo::schedules::create(
@@ -300,10 +299,10 @@ async fn update(
                 // admission pipeline only checks the flag, not its provenance.
                 consent_granted: true,
                 auth_profile_id: None,
-        report_callback: None,
+                report_callback: None,
                 workspace_id: workspace_id.clone(),
                 max_scan_time_minutes: None,
-};
+            };
             let admitted = admit_request(&state, &user, &task_req).await?;
             (
                 serde_json::to_string(&admitted.normalized).unwrap_or_else(|_| "{}".into()),
@@ -355,7 +354,9 @@ async fn update(
                     &secuscan_db::now(),
                 )
                 .ok_or_else(|| {
-                    ApiError::BadRequest(format!("invalid frequency/anchor/tz: {f} {anchor} {zone}"))
+                    ApiError::BadRequest(format!(
+                        "invalid frequency/anchor/tz: {f} {anchor} {zone}"
+                    ))
                 })?
             }
             None => add_seconds_iso(&secuscan_db::now(), interval),
@@ -429,7 +430,7 @@ async fn run_now(
         report_callback: None,
         workspace_id: s.workspace_id.clone(),
         max_scan_time_minutes: None,
-};
+    };
     let (task, manifest, inputs) =
         crate::routes::tasks::validate_and_create_task(&state, &user, &task_req, None, Some(&s.id))
             .await?;

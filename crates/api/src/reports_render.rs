@@ -80,10 +80,7 @@ pub async fn load_branding(db: &sqlx::SqlitePool) -> Branding {
 /// Sprint 2.1: findings the analyst triaged away (false-positive /
 /// accepted-risk) are excluded from reports unless explicitly re-included.
 /// `fixed` stays visible — "it was found, later fixed" is reportable.
-pub fn filter_report_visible(
-    findings: &[&FindingRow],
-    include_ignored: bool,
-) -> Vec<FindingRow> {
+pub fn filter_report_visible(findings: &[&FindingRow], include_ignored: bool) -> Vec<FindingRow> {
     if include_ignored {
         return findings.iter().map(|f| (*f).clone()).collect();
     }
@@ -191,7 +188,10 @@ fn escape_md(s: &str) -> String {
 
 fn markdown_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> String {
     let mut md = String::new();
-    md.push_str(&format!("# {} Report — {}\n\n", brand.org_name, task.plugin_name));
+    md.push_str(&format!(
+        "# {} Report — {}\n\n",
+        brand.org_name, task.plugin_name
+    ));
     if !brand.footer_text.is_empty() {
         md.push_str(&format!("> {}\n\n", brand.footer_text));
     }
@@ -264,7 +264,11 @@ fn csv_report(findings: &[FindingRow]) -> String {
             f.cwe.clone().unwrap_or_default(),
             f.owasp.clone().unwrap_or_default(),
             f.epss_score.map(|v| v.to_string()).unwrap_or_default(),
-            if f.cisa_kev != 0 { "true".into() } else { String::new() },
+            if f.cisa_kev != 0 {
+                "true".into()
+            } else {
+                String::new()
+            },
         ];
         for cell in &mut row {
             *cell = csv_escape(cell);
@@ -387,8 +391,8 @@ fn html_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Str
 </div></body></html>"#,
         id = html_escape(&task.id),
         org = html_escape(&brand.org_name),
-        primary = format!("#{:02x}{:02x}{:02x}", brand.primary.0, brand.primary.1, brand.primary.2),
-        accent = format!("#{:02x}{:02x}{:02x}", brand.accent.0, brand.accent.1, brand.accent.2),
+        primary = format_args!("#{:02x}{:02x}{:02x}", brand.primary.0, brand.primary.1, brand.primary.2),
+        accent = format_args!("#{:02x}{:02x}{:02x}", brand.accent.0, brand.accent.1, brand.accent.2),
         logo_html = brand
             .logo_png
             .as_ref()
@@ -534,7 +538,11 @@ fn pdf_safe(s: &str) -> String {
         .collect()
 }
 
-fn pdf_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Result<Vec<u8>, String> {
+fn pdf_report(
+    task: &TaskRow,
+    findings: &[FindingRow],
+    brand: &Branding,
+) -> Result<Vec<u8>, String> {
     use genpdf::elements::FrameCellDecorator;
     use genpdf::elements::{Break, LinearLayout, Paragraph, TableLayout};
     use genpdf::style::{Color, Style};
@@ -551,9 +559,8 @@ fn pdf_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Resu
 
     // Header (instance-branded: org name + primary color, optional logo)
     if let Some(png) = &brand.logo_png {
-        if let Ok(img) =
-            genpdf::elements::Image::from_reader(Cursor::new(png.clone()))
-                .map_err(|e| e.to_string())
+        if let Ok(img) = genpdf::elements::Image::from_reader(Cursor::new(png.clone()))
+            .map_err(|e| e.to_string())
         {
             doc.push(
                 img.with_alignment(genpdf::Alignment::Center)
@@ -571,7 +578,11 @@ fn pdf_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Resu
             Style::new()
                 .bold()
                 .with_font_size(20)
-                .with_color(Color::Rgb(brand.primary.0, brand.primary.1, brand.primary.2)),
+                .with_color(Color::Rgb(
+                    brand.primary.0,
+                    brand.primary.1,
+                    brand.primary.2,
+                )),
         ),
     );
     doc.push(Break::new(1.0));
@@ -649,7 +660,10 @@ fn pdf_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Resu
             if let Some(v) = f.cvss_v3 {
                 parts.push(format!(
                     "CVSS {v:.1}{}",
-                    f.cvss_vector.as_deref().map(|x| format!(" ({})", pdf_safe(x))).unwrap_or_default()
+                    f.cvss_vector
+                        .as_deref()
+                        .map(|x| format!(" ({})", pdf_safe(x)))
+                        .unwrap_or_default()
                 ));
             }
             if let Some(cwe) = &f.cwe {
@@ -710,10 +724,11 @@ fn pdf_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Resu
         }
         doc.push(Break::new(1.5));
         doc.push(
-            Paragraph::new(footer)
-                .styled(Style::new().with_font_size(8).with_color(Color::Rgb(
-                    0x6b, 0x72, 0x80,
-                ))),
+            Paragraph::new(footer).styled(
+                Style::new()
+                    .with_font_size(8)
+                    .with_color(Color::Rgb(0x6b, 0x72, 0x80)),
+            ),
         );
     }
     doc.render(&mut buf).map_err(|e| e.to_string())?;
@@ -735,7 +750,11 @@ fn severity_color(severity: &str) -> genpdf::style::Color {
 // DOCX (docx-rs)
 // ---------------------------------------------------------------------------
 
-fn docx_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Result<Vec<u8>, String> {
+fn docx_report(
+    task: &TaskRow,
+    findings: &[FindingRow],
+    brand: &Branding,
+) -> Result<Vec<u8>, String> {
     use docx_rs::*;
 
     let h1 = 32; // half-points
@@ -820,12 +839,7 @@ fn docx_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Res
         docx = docx.add_paragraph(
             Paragraph::new().add_run(
                 Run::new()
-                    .add_text(format!(
-                        "{}. [{}] {}",
-                        i + 1,
-                        eff.to_uppercase(),
-                        f.title
-                    ))
+                    .add_text(format!("{}. [{}] {}", i + 1, eff.to_uppercase(), f.title))
                     .bold()
                     .size(body + 2),
             ),
@@ -852,7 +866,10 @@ fn docx_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Res
                 parts.push(format!("EPSS {e:.1}%"));
             }
             if f.severity_override.is_some() {
-                parts.push(format!("Severity override: {eff} (scanner: {})", f.severity));
+                parts.push(format!(
+                    "Severity override: {eff} (scanner: {})",
+                    f.severity
+                ));
             }
             if !parts.is_empty() {
                 docx = docx.add_paragraph(labelled_run("Enrichment: ", &parts.join(" · "), body));
@@ -935,7 +952,11 @@ fn severity_hex(severity: &str) -> String {
 // XLSX (rust_xlsxwriter)
 // ---------------------------------------------------------------------------
 
-fn xlsx_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Result<Vec<u8>, String> {
+fn xlsx_report(
+    task: &TaskRow,
+    findings: &[FindingRow],
+    brand: &Branding,
+) -> Result<Vec<u8>, String> {
     use rust_xlsxwriter::{Format, Workbook};
 
     let mut workbook = Workbook::new();
@@ -1285,13 +1306,22 @@ mod tests {
         let md = render(&t, &fs, "md", &brand).unwrap();
         let md = String::from_utf8(md.bytes).unwrap();
         assert!(md.contains("# Acme Security Report"), "md title branded");
-        assert!(md.contains("Confidential — Acme engagement"), "md footer branded");
+        assert!(
+            md.contains("Confidential — Acme engagement"),
+            "md footer branded"
+        );
 
         let html = render(&t, &fs, "html", &brand).unwrap();
         let html = String::from_utf8(html.bytes).unwrap();
         assert!(html.contains("Acme Security Report"), "html h1 branded");
-        assert!(html.contains("--brand-primary: #112233"), "html css vars branded");
-        assert!(html.contains("Confidential — Acme engagement"), "html footer branded");
+        assert!(
+            html.contains("--brand-primary: #112233"),
+            "html css vars branded"
+        );
+        assert!(
+            html.contains("Confidential — Acme engagement"),
+            "html footer branded"
+        );
 
         // PDF bytes remain a valid PDF with branding applied.
         let pdf = render(&t, &fs, "pdf", &brand).unwrap();
@@ -1299,6 +1329,9 @@ mod tests {
 
         let default = render(&t, &fs, "md", &Branding::default_instance()).unwrap();
         let default = String::from_utf8(default.bytes).unwrap();
-        assert!(default.contains("# SecuScan Report"), "default org unchanged");
+        assert!(
+            default.contains("# SecuScan Report"),
+            "default org unchanged"
+        );
     }
 }

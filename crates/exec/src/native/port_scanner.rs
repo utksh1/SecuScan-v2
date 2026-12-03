@@ -397,7 +397,9 @@ mod tests {
         };
         let inputs: BTreeMap<String, serde_json::Value> = [
             ("target".to_string(), json!("127.0.0.1")),
-            ("ports".to_string(), json!(format!("{port},{}", port + 1))),
+            // Port 1 is a known-closed port; `port + 1` raced with other
+            // tests' ephemeral listeners.
+            ("ports".to_string(), json!(format!("{port},1"))),
         ]
         .into_iter()
         .collect();

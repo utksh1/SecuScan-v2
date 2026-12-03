@@ -387,8 +387,15 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
                         skipping_oversize = false;
                         continue;
                     }
-                    emit_line(&sink, &buf, stream, &mut events_emitted, &line[..pos], false)
-                        .await;
+                    emit_line(
+                        &sink,
+                        &buf,
+                        stream,
+                        &mut events_emitted,
+                        &line[..pos],
+                        false,
+                    )
+                    .await;
                 }
                 None => {
                     if pending.len() > MAX_LINE_BYTES {
@@ -558,9 +565,7 @@ mod tests {
         assert_eq!(out.status, TaskStatus::Failed);
         assert_eq!(out.exit_code, Some(3));
         assert!(
-            out.error
-                .unwrap()
-                .contains("scanner exited non-zero (3)"),
+            out.error.unwrap().contains("scanner exited non-zero (3)"),
             "error names the code"
         );
         assert!(
@@ -825,7 +830,10 @@ mod tests {
         // 50 MB with no newline at all. The old `BufReader::lines()` pump
         // would allocate the whole thing before any cap applied.
         let out = run_cli(
-            &argv("sh", &["-c", "head -c 50000000 /dev/zero | tr '\\0' a; echo"]),
+            &argv(
+                "sh",
+                &["-c", "head -c 50000000 /dev/zero | tr '\\0' a; echo"],
+            ),
             RunOpts {
                 max_output_bytes: 64 * 1024,
                 ..RunOpts::default()
@@ -892,7 +900,10 @@ mod tests {
         // The old `next_line()` pump aborted on the invalid UTF-8 and the
         // rest of the stream was lost.
         let out = run_cli(
-            &argv("sh", &["-c", "printf 'pre\\xff\\x00line\\nclean-after-binary\\n'"]),
+            &argv(
+                "sh",
+                &["-c", "printf 'pre\\xff\\x00line\\nclean-after-binary\\n'"],
+            ),
             RunOpts::default(),
             &s,
         )

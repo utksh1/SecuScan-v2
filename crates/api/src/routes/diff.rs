@@ -15,9 +15,9 @@ use crate::routes::tasks::load_task_for_user;
 use crate::state::SharedState;
 use axum::extract::{Path, RawQuery, State};
 use axum::Json;
-use serde_json::{json, Value};
 use secuscan_db::models::{FindingRow, TaskRow};
 use secuscan_db::repo;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub fn router() -> axum::Router<SharedState> {
@@ -38,7 +38,7 @@ fn fingerprint(f: &FindingRow) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffStatus {
+pub(crate) enum DiffStatus {
     New,
     Fixed,
     Regressed,
@@ -116,10 +116,7 @@ pub async fn compute_scheduled_diff(
     Some((baseline, summary))
 }
 
-pub(crate) fn compute_diff(
-    current: &[FindingRow],
-    previous: &[FindingRow],
-) -> Vec<DiffItem> {
+pub(crate) fn compute_diff(current: &[FindingRow], previous: &[FindingRow]) -> Vec<DiffItem> {
     let prev_map: HashMap<String, &FindingRow> =
         previous.iter().map(|f| (fingerprint(f), f)).collect();
     let cur_map: HashMap<String, &FindingRow> =

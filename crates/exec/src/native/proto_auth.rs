@@ -52,22 +52,21 @@ async fn read_some(stream: &mut TcpStream, max: usize) -> Result<Vec<u8>, String
     Ok(buf)
 }
 
-/// --- Redis (RESP, port 6379) -----------------------------------------------
+// --- Redis (RESP, port 6379) -----------------------------------------------
 
-pub async fn redis_auth(
-    host: &str,
-    port: u16,
-    username: &str,
-    password: &str,
-) -> ProtoResult2 {
+pub async fn redis_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
     // Redis PING without auth: +PONG (no auth needed → not a credential hit)
     // or -NOAUTH (auth required → try credentials).
     let _ = read_some(&mut stream, 256).await;
     let cmd = if password.is_empty() {
-        format!("*1\r\n$4\r\nPING\r\n")
+        "*1\r\n$4\r\nPING\r\n".to_string()
     } else if username.is_empty() || username == "default" {
-        format!("*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n", password.len(), password)
+        format!(
+            "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
+            password.len(),
+            password
+        )
     } else {
         format!(
             "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
@@ -77,33 +76,44 @@ pub async fn redis_auth(
             password
         )
     };
-    stream.write_all(cmd.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(cmd.as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 256).await?;
     let resp_str = String::from_utf8_lossy(&resp);
     if resp_str.starts_with("+PONG") {
         Ok(ProtoResult {
             authenticated_as: Some(String::new()),
-            context: "Redis responds to PING without credentials (no auth configured)"
-                .into(),
+            context: "Redis responds to PING without credentials (no auth configured)".into(),
         })
     } else if resp_str.starts_with("+OK") {
         Ok(ProtoResult {
-            authenticated_as: Some(if username.is_empty() { "default".into() } else { username.into() }),
+            authenticated_as: Some(if username.is_empty() {
+                "default".into()
+            } else {
+                username.into()
+            }),
             context: "Redis AUTH accepted".into(),
         })
     } else if resp_str.starts_with("-NOAUTH") {
         // Requires auth but we sent PING — not a credential failure.
         Err("Redis requires authentication (NOAUTH)".into())
-    } else if resp_str.starts_with("-ERR") || resp_str.starts_with("-WRONGPASS") {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
     } else if resp_str.starts_with('-') {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        // -ERR / -WRONGPASS / any other error reply: credentials rejected.
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else {
-        Err(format!("unexpected Redis response: {}", &resp_str[..resp_str.len().min(64)]))
+        Err(format!(
+            "unexpected Redis response: {}",
+            &resp_str[..resp_str.len().min(64)]
+        ))
     }
 }
 
-/// --- FTP (port 21) ----------------------------------------------------------
+// --- FTP (port 21) ----------------------------------------------------------
 
 pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -112,12 +122,18 @@ pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> 
         return Err("not an FTP control channel (no 220 banner)".into());
     }
     let user_cmd = format!("USER {username}\r\n");
-    stream.write_all(user_cmd.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(user_cmd.as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 256).await?;
     let resp_str = String::from_utf8_lossy(&resp);
     if resp_str.starts_with("331") {
         let pass_cmd = format!("PASS {password}\r\n");
-        stream.write_all(pass_cmd.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+        stream
+            .write_all(pass_cmd.as_bytes())
+            .await
+            .map_err(|e| format!("write: {e}"))?;
         let resp2 = read_some(&mut stream, 256).await?;
         let r2 = String::from_utf8_lossy(&resp2);
         if r2.starts_with("230") {
@@ -126,18 +142,30 @@ pub async fn ftp_auth(host: &str, port: u16, username: &str, password: &str) -> 
                 context: "FTP credentials accepted (230)".into(),
             })
         } else if r2.starts_with("530") {
-            Ok(ProtoResult { authenticated_as: None, context: String::new() })
+            Ok(ProtoResult {
+                authenticated_as: None,
+                context: String::new(),
+            })
         } else {
-            Err(format!("unexpected FTP response after PASS: {}", &r2[..r2.len().min(64)]))
+            Err(format!(
+                "unexpected FTP response after PASS: {}",
+                &r2[..r2.len().min(64)]
+            ))
         }
     } else if resp_str.starts_with("530") {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else {
-        Err(format!("unexpected FTP response after USER: {}", &resp_str[..resp_str.len().min(64)]))
+        Err(format!(
+            "unexpected FTP response after USER: {}",
+            &resp_str[..resp_str.len().min(64)]
+        ))
     }
 }
 
-/// --- Telnet (port 23, prompt heuristic) --------------------------------------
+// --- Telnet (port 23, prompt heuristic) --------------------------------------
 
 pub async fn telnet_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -151,21 +179,33 @@ pub async fn telnet_auth(host: &str, port: u16, username: &str, password: &str) 
     if !(b.contains("login") || b.contains("username") || b.contains("user:")) {
         return Err("no login prompt observed on telnet banner".into());
     }
-    stream.write_all(format!("{username}\r\n").as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(format!("{username}\r\n").as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 512).await?;
     let r = String::from_utf8_lossy(&resp).to_ascii_lowercase();
     if !r.contains("password") {
         return Err("no password prompt after username".into());
     }
-    stream.write_all(format!("{password}\r\n").as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(format!("{password}\r\n").as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp2 = read_some(&mut stream, 1024).await?;
     let r2 = String::from_utf8_lossy(&resp2).to_ascii_lowercase();
     // Successful telnet login usually lands on a shell prompt ($, #, >) and
     // NOT on a repeated login/password prompt or "incorrect"/"failed".
-    let failed = r2.contains("incorrect") || r2.contains("failed") || r2.contains("denied")
-        || r2.contains("login:") || r2.contains("password:");
+    let failed = r2.contains("incorrect")
+        || r2.contains("failed")
+        || r2.contains("denied")
+        || r2.contains("login:")
+        || r2.contains("password:");
     if failed {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else if r2.contains('$') || r2.contains('#') || r2.contains('>') {
         Ok(ProtoResult {
             authenticated_as: Some(username.into()),
@@ -176,7 +216,7 @@ pub async fn telnet_auth(host: &str, port: u16, username: &str, password: &str) 
     }
 }
 
-/// --- MySQL (3306, mysql_native_password) --------------------------------------
+// --- MySQL (3306, mysql_native_password) --------------------------------------
 
 pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     use sha1::{Digest, Sha1};
@@ -210,7 +250,7 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
     // mysql_native_password: SHA1(password) XOR SHA1(salt + SHA1(SHA1(password)))
     let s1 = Sha1::digest(password.as_bytes());
     let mut h2 = Sha1::new();
-    h2.update(&s1);
+    h2.update(s1);
     let s2 = h2.finalize();
     let mut h3 = Sha1::new();
     h3.update(&salt);
@@ -235,7 +275,10 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
     framed.extend_from_slice(&pkt_len.to_le_bytes()[..3]);
     framed.push(1); // seq
     framed.extend_from_slice(&pkt);
-    stream.write_all(&framed).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(&framed)
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 1024).await?;
     // OK = [len][seq][0x00]; ERR = [len][seq][0xff]
     if resp.len() >= 4 && resp[3] == 0x00 {
@@ -244,13 +287,16 @@ pub async fn mysql_auth(host: &str, port: u16, username: &str, password: &str) -
             context: "MySQL authentication accepted (mysql_native_password)".into(),
         })
     } else if resp.len() >= 4 && resp[3] == 0xff {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else {
         Err("unexpected MySQL auth response".into())
     }
 }
 
-/// --- PostgreSQL (5432, md5 auth) ----------------------------------------------
+// --- PostgreSQL (5432, md5 auth) ----------------------------------------------
 
 pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     use md5::{Digest, Md5};
@@ -266,7 +312,10 @@ pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str
     startup.extend_from_slice(&len.to_be_bytes());
     startup.extend_from_slice(&196608u32.to_be_bytes());
     startup.extend_from_slice(&payload);
-    stream.write_all(&startup).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(&startup)
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 1024).await?;
     // AuthenticationMD5Password: 'R' len(4) 5 salt(4)
     if resp.len() < 12 || resp[0] != b'R' || resp[8] != 5 {
@@ -297,7 +346,10 @@ pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str
     let len = (msg.len() + 4) as u32;
     let mut framed = len.to_be_bytes().to_vec();
     framed.extend_from_slice(&msg);
-    stream.write_all(&framed).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(&framed)
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp2 = read_some(&mut stream, 256).await?;
     // AuthenticationOk ('R' code 0) or ErrorResponse ('E')
     if resp2.len() >= 9 && resp2[0] == b'R' && resp2[8] == 0 {
@@ -306,13 +358,16 @@ pub async fn postgres_auth(host: &str, port: u16, username: &str, password: &str
             context: "PostgreSQL md5 authentication accepted".into(),
         })
     } else if !resp2.is_empty() && resp2[0] == b'E' {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else {
         Err("unexpected PostgreSQL auth response".into())
     }
 }
 
-/// --- MQTT (1883/8883, CONNECT) -----------------------------------------------
+// --- MQTT (1883/8883, CONNECT) -----------------------------------------------
 
 pub async fn mqtt_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
@@ -345,18 +400,28 @@ pub async fn mqtt_auth(host: &str, port: u16, username: &str, password: &str) ->
     }
     pkt.extend_from_slice(&vh);
     pkt.extend_from_slice(&pl);
-    stream.write_all(&pkt).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(&pkt)
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 64).await?;
     // CONNACK: 0x20 0x02 flags return-code; return code 0 = accepted, 4/5 = bad user/pass
     if resp.len() >= 4 && resp[0] == 0x20 {
         let rc = resp[3];
         if rc == 0 {
             Ok(ProtoResult {
-                authenticated_as: Some(if username.is_empty() { "anonymous".into() } else { username.into() }),
+                authenticated_as: Some(if username.is_empty() {
+                    "anonymous".into()
+                } else {
+                    username.into()
+                }),
                 context: "MQTT CONNECT accepted".into(),
             })
         } else if rc == 4 || rc == 5 {
-            Ok(ProtoResult { authenticated_as: None, context: String::new() })
+            Ok(ProtoResult {
+                authenticated_as: None,
+                context: String::new(),
+            })
         } else {
             Err(format!("MQTT CONNACK return code {rc}"))
         }
@@ -365,15 +430,21 @@ pub async fn mqtt_auth(host: &str, port: u16, username: &str, password: &str) ->
     }
 }
 
-/// --- Docker API (2375/2376, HTTP /version) -------------------------------------
+// --- Docker API (2375/2376, HTTP /version) -------------------------------------
 
 pub async fn docker_check(host: &str, port: u16) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
     let req = format!("GET /version HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 4096).await?;
     let s = String::from_utf8_lossy(&resp);
-    if s.starts_with("HTTP/1.") && s.contains("200") && (s.contains("ApiVersion") || s.contains("MinAPIVersion")) {
+    if s.starts_with("HTTP/1.")
+        && s.contains("200")
+        && (s.contains("ApiVersion") || s.contains("MinAPIVersion"))
+    {
         let version = s
             .split("\"Version\":\"")
             .nth(1)
@@ -388,13 +459,10 @@ pub async fn docker_check(host: &str, port: u16) -> ProtoResult2 {
     }
 }
 
-/// --- WinRM (5985, HTTP Basic over SOAP) -----------------------------------------
+// --- WinRM (5985, HTTP Basic over SOAP) -----------------------------------------
 
 pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
-    let auth = format!(
-        "Basic {}",
-        (format!("{username}:{password}"))
-    );
+    let auth = format!("Basic {}", (format!("{username}:{password}")));
     let encoded = {
         // base64 is already a dependency of api; here we re-implement with the
         // same crate surface available in exec (base64 = "0.22").
@@ -409,7 +477,10 @@ pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -
         soap.len(),
         soap
     );
-    stream.write_all(req.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 2048).await?;
     let s = String::from_utf8_lossy(&resp);
     if s.starts_with("HTTP/1.") {
@@ -417,7 +488,10 @@ pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -
             // 500 with a SOAP fault still means credentials were ACCEPTED
             // (the fault is about the empty body), while 401 means rejected.
             if s.contains("401") {
-                return Ok(ProtoResult { authenticated_as: None, context: String::new() });
+                return Ok(ProtoResult {
+                    authenticated_as: None,
+                    context: String::new(),
+                });
             }
             return Ok(ProtoResult {
                 authenticated_as: Some(username.into()),
@@ -425,20 +499,25 @@ pub async fn winrm_auth(host: &str, port: u16, username: &str, password: &str) -
             });
         }
         if s.contains("401") {
-            return Ok(ProtoResult { authenticated_as: None, context: String::new() });
+            return Ok(ProtoResult {
+                authenticated_as: None,
+                context: String::new(),
+            });
         }
     }
     Err("unexpected WinRM response".into())
 }
 
-/// --- STOMP (61613, CONNECT frame) -----------------------------------------------
+// --- STOMP (61613, CONNECT frame) -----------------------------------------------
 
 pub async fn stomp_auth(host: &str, port: u16, username: &str, password: &str) -> ProtoResult2 {
     let mut stream = connect(host, port).await?;
-    let frame = format!(
-        "CONNECT\naccept-version:1.2\nlogin:{username}\npasscode:{password}\n\n\x00"
-    );
-    stream.write_all(frame.as_bytes()).await.map_err(|e| format!("write: {e}"))?;
+    let frame =
+        format!("CONNECT\naccept-version:1.2\nlogin:{username}\npasscode:{password}\n\n\x00");
+    stream
+        .write_all(frame.as_bytes())
+        .await
+        .map_err(|e| format!("write: {e}"))?;
     let resp = read_some(&mut stream, 1024).await?;
     let s = String::from_utf8_lossy(&resp);
     if s.starts_with("CONNECTED") {
@@ -447,7 +526,10 @@ pub async fn stomp_auth(host: &str, port: u16, username: &str, password: &str) -
             context: "STOMP CONNECT accepted".into(),
         })
     } else if s.starts_with("ERROR") {
-        Ok(ProtoResult { authenticated_as: None, context: String::new() })
+        Ok(ProtoResult {
+            authenticated_as: None,
+            context: String::new(),
+        })
     } else {
         Err("not a STOMP server".into())
     }

@@ -3,6 +3,7 @@ name = "secuscan-worker"
 description = "SecuScan v2 scan worker: claims queued tasks from the shared DB and executes them out-of-process"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

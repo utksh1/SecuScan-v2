@@ -11,7 +11,6 @@
 //!   * `raw_json` — the full task + findings JSON
 //!   * `pdf_report` — `raw_status` plus `report_b64` (branded PDF artifact)
 
-use crate::state::SharedState;
 use secuscan_db::models::FindingRow;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -28,7 +27,10 @@ pub async fn deliver(
         .filter(|u| !u.is_empty())
         .ok_or_else(|| "callback url missing".to_string())?;
     crate::notifications_engine::webhook_url_allowed(url)?;
-    let format = cb.get("format").and_then(Value::as_str).unwrap_or("raw_status");
+    let format = cb
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("raw_status");
     let secret = cb.get("secret").and_then(Value::as_str).unwrap_or("");
 
     let task = secuscan_db::repo::tasks::get(pool, task_id)
@@ -54,28 +56,33 @@ pub async fn deliver(
 
     if format == "raw_json" {
         payload["task"] = crate::routes::tasks::task_to_json(&task, false);
-        payload["findings"] = json!(
-            findings.iter().map(crate::routes::findings::finding_to_json).collect::<Vec<_>>()
-        );
+        payload["findings"] = json!(findings
+            .iter()
+            .map(crate::routes::findings::finding_to_json)
+            .collect::<Vec<_>>());
     } else if format == "pdf_report" {
         let brand = crate::reports_render::load_branding(pool).await;
         let findings_owned: Vec<FindingRow> = findings.to_vec();
-        let rendered = crate::reports_render::render(
-            &task,
-            &findings_owned,
-            "pdf",
-            &brand,
-        )?;
+        let rendered = crate::reports_render::render(&task, &findings_owned, "pdf", &brand)?;
         use base64::Engine as _;
-        payload["report_b64"] = json!(base64::engine::general_purpose::STANDARD.encode(&rendered.bytes));
-        payload["report_filename"] = json!(crate::reports_render::report_filename(&task, rendered.ext));
+        payload["report_b64"] =
+            json!(base64::engine::general_purpose::STANDARD.encode(&rendered.bytes));
+        payload["report_filename"] =
+            json!(crate::reports_render::report_filename(&task, rendered.ext));
     }
 
     let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     // Sprint 2.3 (#8): connect-time destination check + no redirects.
-    if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)) {
+    if let Some(host) = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+    {
         let mut policy = secuscan_core::net_scope::OutboundPolicy::from_env();
-        if std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE").ok().as_deref() == Some("true") {
+        if std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE")
+            .ok()
+            .as_deref()
+            == Some("true")
+        {
             policy.allow_private = true;
         }
         let h = host.clone();

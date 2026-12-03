@@ -56,7 +56,7 @@ pub fn classify_ip(ip: IpAddr) -> IpScope {
                 IpScope::Unspecified
             } else if (seg[0] & 0xfe) == 0xfc {
                 IpScope::Private // unique-local fc00::/7
-            } else if (seg[0] & 0xff) == 0xfe && (seg[1] & 0xc0) == 0x80 {
+            } else if seg[0] == 0xfe && (seg[1] & 0xc0) == 0x80 {
                 IpScope::LinkLocal // fe80::/10
             } else if seg[0] == 0x20 && seg[1] == 0x01 && seg[2] == 0x0d && seg[3] == 0xb8 {
                 IpScope::Documentation // 2001:db8::/32
@@ -91,12 +91,16 @@ fn classify_v4(v4: std::net::Ipv4Addr) -> IpScope {
     }
 }
 
-/// Unwrap `::ffff:a.b.c.d` (and the NAT64-form `64:ff9b::a.b.c.d`).
+/// IPv4-mapped prefix `::ffff:0:0/96`.
+const V4_MAPPED_PREFIX: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+/// NAT64 well-known prefix `64:ff9b::/96` (RFC 6052).
+const NAT64_PREFIX: [u8; 12] = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Unwrap `::ffff:a.b.c.d` and the NAT64 form `64:ff9b::a.b.c.d`.
 fn to_ipv4_mapped(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let seg = v6.octets();
-    if seg[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] {
-        Some(std::net::Ipv4Addr::new(seg[12], seg[13], seg[14], seg[15]))
-    } else if seg[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x64, 0xff] {
+    let prefix = &seg[..12];
+    if prefix == V4_MAPPED_PREFIX || prefix == NAT64_PREFIX {
         Some(std::net::Ipv4Addr::new(seg[12], seg[13], seg[14], seg[15]))
     } else {
         None
@@ -124,31 +128,42 @@ pub struct IpNet {
 
 impl IpNet {
     pub fn parse(s: &str) -> Option<Self> {
-        s.trim().parse::<IpAddr>().ok().map(|addr| match addr {
-            IpAddr::V4(_) => IpNet { addr, prefix: 32 },
-            IpAddr::V6(_) => IpNet { addr, prefix: 128 },
-        })
-        .or_else(|| {
-            // a.b.c.d/len form
-            let (a, p) = s.split_once('/')?;
-            let addr: IpAddr = a.trim().parse().ok()?;
-            let max = match addr {
-                IpAddr::V4(_) => 32u8,
-                IpAddr::V6(_) => 128,
-            };
-            let prefix = p.trim().parse::<u8>().ok().filter(|p| *p <= max)?;
-            Some(IpNet { addr, prefix })
-        })
+        s.trim()
+            .parse::<IpAddr>()
+            .ok()
+            .map(|addr| match addr {
+                IpAddr::V4(_) => IpNet { addr, prefix: 32 },
+                IpAddr::V6(_) => IpNet { addr, prefix: 128 },
+            })
+            .or_else(|| {
+                // a.b.c.d/len form
+                let (a, p) = s.split_once('/')?;
+                let addr: IpAddr = a.trim().parse().ok()?;
+                let max = match addr {
+                    IpAddr::V4(_) => 32u8,
+                    IpAddr::V6(_) => 128,
+                };
+                let prefix = p.trim().parse::<u8>().ok().filter(|p| *p <= max)?;
+                Some(IpNet { addr, prefix })
+            })
     }
 
     pub fn contains(&self, other: &IpAddr) -> bool {
         match (self.addr, other) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
-                let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix) };
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - self.prefix)
+                };
                 (u32::from(net) & mask) == (u32::from(*ip) & mask)
             }
             (IpAddr::V6(net), IpAddr::V6(ip)) => {
-                let mask = if self.prefix == 0 { 0 } else { u128::MAX << (128 - self.prefix) };
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - self.prefix)
+                };
                 (u128::from_be_bytes(net.octets()) & mask)
                     == (u128::from_be_bytes(ip.octets()) & mask)
             }
@@ -159,8 +174,10 @@ impl IpNet {
 
 impl OutboundPolicy {
     pub fn from_env() -> Self {
-        let allow_private =
-            std::env::var("SECUSCAN_OUTBOUND_ALLOW_PRIVATE").ok().as_deref() == Some("true");
+        let allow_private = std::env::var("SECUSCAN_OUTBOUND_ALLOW_PRIVATE")
+            .ok()
+            .as_deref()
+            == Some("true");
         let allowed_cidrs = std::env::var("SECUSCAN_OUTBOUND_ALLOWED_CIDRS")
             .ok()
             .map(|v| {
@@ -229,10 +246,7 @@ impl OutboundPolicy {
                 seen.push(sa.ip());
             }
         }
-        Ok(seen
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, 0))
-            .collect())
+        Ok(seen.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect())
     }
 }
 
@@ -279,6 +293,11 @@ mod tests {
         assert_eq!(c("::ffff:8.8.8.8"), IpScope::Global);
         // NAT64 translation form
         assert_eq!(c("64:ff9b::808:808"), IpScope::Global); // 8.8.8.8
+        assert_eq!(c("64:ff9b::a9fe:a9fe"), IpScope::Metadata); // 169.254.169.254
+        assert_eq!(c("64:ff9b::7f00:1"), IpScope::Loopback); // 127.0.0.1
+        assert_eq!(c("64:ff9b::a00:1"), IpScope::Private); // 10.0.0.1
+                                                           // The old (wrong) byte pattern must not unwrap.
+        assert_eq!(c("::64ff:7f00:1"), IpScope::Global);
     }
 
     #[test]
@@ -291,7 +310,10 @@ mod tests {
         assert!(p.check("10.0.0.1".parse().unwrap()).is_err());
         assert!(p.check("127.0.0.1".parse().unwrap()).is_err());
         assert!(p.check("169.254.169.254".parse().unwrap()).is_err());
-        assert!(p.check("::ffff:127.0.0.1".parse().unwrap()).is_err(), "mapped loopback blocked");
+        assert!(
+            p.check("::ffff:127.0.0.1".parse().unwrap()).is_err(),
+            "mapped loopback blocked"
+        );
     }
 
     #[test]
@@ -300,7 +322,10 @@ mod tests {
             allow_private: true,
             allowed_cidrs: vec![],
         };
-        assert!(p.check("10.0.0.1".parse().unwrap()).is_ok(), "lab scanning authorized");
+        assert!(
+            p.check("10.0.0.1".parse().unwrap()).is_ok(),
+            "lab scanning authorized"
+        );
         assert!(p.check("127.0.0.1".parse().unwrap()).is_ok());
         // Metadata stays blocked even under allow_private — explicit CIDR required.
         assert!(p.check("169.254.169.254".parse().unwrap()).is_err());
@@ -309,8 +334,14 @@ mod tests {
             allow_private: false,
             allowed_cidrs: vec![IpNet::parse("10.0.0.0/8").unwrap()],
         };
-        assert!(cidr.check("10.1.2.3".parse().unwrap()).is_ok(), "explicit lab CIDR");
-        assert!(cidr.check("192.168.0.1".parse().unwrap()).is_err(), "outside CIDR still blocked");
+        assert!(
+            cidr.check("10.1.2.3".parse().unwrap()).is_ok(),
+            "explicit lab CIDR"
+        );
+        assert!(
+            cidr.check("192.168.0.1".parse().unwrap()).is_err(),
+            "outside CIDR still blocked"
+        );
         // Explicit CIDR overrides metadata (operator intent).
         let meta = OutboundPolicy {
             allow_private: false,

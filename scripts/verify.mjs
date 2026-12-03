@@ -213,7 +213,8 @@ async function main() {
     ["nuclei", ["kev", "light", "cve", "exposures", "misconfig", "panels", "deep"]],
     ["fast-port-scan", ["light", "deep", "full"]],
     ["website-scanner", ["light", "deep"]],
-    ["wordpress-audit", ["light", "deep"]],
+    // 4.12.0 native rebuild renamed light -> quick and added stealth.
+    ["wordpress-audit", ["quick", "deep", "stealth"]],
     ["xss-scanner", ["verified", "all-reflections"]],
     ["sqlmap", ["conservative", "balanced", "aggressive", "exhaustive"]],
     ["command-injection", ["conservative", "aggressive"]],

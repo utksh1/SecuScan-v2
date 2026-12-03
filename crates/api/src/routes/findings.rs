@@ -62,11 +62,6 @@ pub fn finding_to_json(f: &FindingRow) -> Value {
     })
 }
 
-/// Effective severity for display/sorting: analyst override wins.
-fn effective_severity<'a>(f: &'a FindingRow) -> &'a str {
-    f.severity_override.as_deref().unwrap_or(&f.severity)
-}
-
 /// Parsed query string supporting repeated keys (e.g.
 /// `?severity=critical&severity=high`). serde_urlencoded rejects duplicate
 /// keys for struct fields, so we parse the raw query ourselves.
@@ -316,7 +311,9 @@ async fn triage(
     }
     if let Some(reason) = &req.reason {
         if reason.chars().count() > 1000 {
-            return Err(ApiError::BadRequest("reason must be ≤1000 characters".into()));
+            return Err(ApiError::BadRequest(
+                "reason must be ≤1000 characters".into(),
+            ));
         }
     }
     if let Some(v) = &req.severity_override {
@@ -398,7 +395,7 @@ async fn triage(
         &state.db,
         &id,
         status,
-        req.severity_override.as_deref().map(|v| Some(v)),
+        req.severity_override.as_deref().map(Some),
         req.risk_level.as_deref(),
         req.verified,
         req.reason.as_deref(),
@@ -430,7 +427,9 @@ async fn bulk_triage(
 ) -> ApiResult<Json<Value>> {
     user.require_scanner()?;
     if req.ids.is_empty() || req.ids.len() > 1000 {
-        return Err(ApiError::BadRequest("ids must contain 1..=1000 findings".into()));
+        return Err(ApiError::BadRequest(
+            "ids must contain 1..=1000 findings".into(),
+        ));
     }
     let status = req
         .analyst_status
@@ -443,7 +442,9 @@ async fn bulk_triage(
         .ok_or_else(|| ApiError::BadRequest("analyst_status is required for bulk triage".into()))?;
     if let Some(reason) = &req.reason {
         if reason.chars().count() > 1000 {
-            return Err(ApiError::BadRequest("reason must be ≤1000 characters".into()));
+            return Err(ApiError::BadRequest(
+                "reason must be ≤1000 characters".into(),
+            ));
         }
     }
     // Authorization: every finding's task workspace must be writable. Batch
@@ -486,10 +487,8 @@ async fn bulk_triage(
                     Ok(t) => t,
                     Err(_) => continue,
                 };
-                let fingerprint = repo::finding_dedup::target_fingerprint(
-                    f.url.as_deref(),
-                    t.target.as_deref(),
-                );
+                let fingerprint =
+                    repo::finding_dedup::target_fingerprint(f.url.as_deref(), t.target.as_deref());
                 let key = format!(
                     "{}|{}|{}|{}",
                     t.workspace_id.as_deref().unwrap_or(""),
@@ -568,7 +567,9 @@ async fn create(
     .await?;
     let title = req.title.trim();
     if title.is_empty() || title.len() > 300 {
-        return Err(ApiError::BadRequest("title must be 1..=300 characters".into()));
+        return Err(ApiError::BadRequest(
+            "title must be 1..=300 characters".into(),
+        ));
     }
     let severity = Severity::parse(&req.severity)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown severity `{}`", req.severity)))?;
@@ -581,7 +582,11 @@ async fn create(
             Some(tpl.remediation.clone()),
         )
     } else {
-        (title.to_string(), req.description.clone(), req.remediation.clone())
+        (
+            title.to_string(),
+            req.description.clone(),
+            req.remediation.clone(),
+        )
     };
 
     let finding = secuscan_core::models::Finding {

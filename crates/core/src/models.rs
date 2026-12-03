@@ -268,8 +268,6 @@ impl Finding {
     }
 }
 
-/// Current UTC timestamp in RFC 3339 format (used across DB and API layers).
-
 /// Deterministic cross-scan finding identity (issue #15).
 ///
 /// sha256 over the identity tuple with a unit separator — stable across
@@ -286,34 +284,49 @@ pub fn finding_fingerprint(
     title: &str,
 ) -> String {
     use sha2::{Digest, Sha256};
-    let endpoint = url.and_then(|u| url::Url::parse(u).ok()).map(|mut u| {
-        // Drop volatile query pairs (session tokens, CSRF nonces, cache
-        // busters) — they differ on every request — but KEEP functional
-        // parameters (an IDOR's ?id=2 is a different endpoint than ?id=1).
-        let volatile = [
-            "session", "sess", "sid", "token", "csrf", "xsrf", "nonce", "ts",
-            "timestamp", "_", "auth",
-        ];
-        let kept: Vec<(String, String)> = u
-            .query_pairs()
-            .filter(|(k, _)| {
-                !volatile.contains(&k.to_ascii_lowercase().as_str())
-            })
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        u.set_query(None);
-        let base = format!("{}://{}{}", u.scheme(), u.host_str().unwrap_or(""), u.path());
-        if kept.is_empty() {
-            base
-        } else {
-            let qs = kept
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("&");
-            format!("{base}?{qs}")
-        }
-    }).unwrap_or_default();
+    let endpoint = url
+        .and_then(|u| url::Url::parse(u).ok())
+        .map(|mut u| {
+            // Drop volatile query pairs (session tokens, CSRF nonces, cache
+            // busters) — they differ on every request — but KEEP functional
+            // parameters (an IDOR's ?id=2 is a different endpoint than ?id=1).
+            let volatile = [
+                "session",
+                "sess",
+                "sid",
+                "token",
+                "csrf",
+                "xsrf",
+                "nonce",
+                "ts",
+                "timestamp",
+                "_",
+                "auth",
+            ];
+            let kept: Vec<(String, String)> = u
+                .query_pairs()
+                .filter(|(k, _)| !volatile.contains(&k.to_ascii_lowercase().as_str()))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            u.set_query(None);
+            let base = format!(
+                "{}://{}{}",
+                u.scheme(),
+                u.host_str().unwrap_or(""),
+                u.path()
+            );
+            if kept.is_empty() {
+                base
+            } else {
+                let qs = kept
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("&");
+                format!("{base}?{qs}")
+            }
+        })
+        .unwrap_or_default();
     let mut hasher = Sha256::new();
     for part in [plugin_id, target.unwrap_or(""), &endpoint, category, title] {
         hasher.update(part.as_bytes());
@@ -354,11 +367,6 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Shift an RFC 3339 timestamp by `secs` seconds, preserving the canonical
-/// format (UTC, millisecond precision) so lexical comparison stays valid.
-/// An unparseable input falls back to "now + secs" — every timestamp in the
-/// system is written by `now_iso`, so this only guards against corruption.
-
 /// Named schedule frequencies (issue #25): compute the next run anchor for a
 /// named frequency + 'HH:MM' wall-clock anchor in an IANA timezone, strictly
 /// after `after_iso`. Monthly/quarterly clamp to the month's last day
@@ -387,9 +395,7 @@ pub fn compute_next_named_anchor(
     // First candidate: today at anchor time (local).
     let cand_date = after_local.date_naive();
     let mut candidate_local = tz_parsed
-        .from_local_datetime(
-            &cand_date.and_hms_opt(hh, mm, 0).expect("valid hms"),
-        )
+        .from_local_datetime(&cand_date.and_hms_opt(hh, mm, 0).expect("valid hms"))
         .latest()?;
 
     let step_months = match frequency {
@@ -400,10 +406,10 @@ pub fn compute_next_named_anchor(
             } else {
                 candidate_local + Duration::hours(1)
             };
-            return Some(next.with_timezone(&Utc).to_rfc3339_opts(
-                chrono::SecondsFormat::Millis,
-                true,
-            ));
+            return Some(
+                next.with_timezone(&Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
         }
         "daily" => 0,
         "weekly" => 0,
@@ -416,10 +422,11 @@ pub fn compute_next_named_anchor(
         if candidate_local <= after_local {
             candidate_local += Duration::days(1);
         }
-        return Some(candidate_local.with_timezone(&Utc).to_rfc3339_opts(
-            chrono::SecondsFormat::Millis,
-            true,
-        ));
+        return Some(
+            candidate_local
+                .with_timezone(&Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        );
     }
 
     // weekly / monthly / quarterly: iterate candidates until strictly after.
@@ -429,7 +436,11 @@ pub fn compute_next_named_anchor(
         if guard > 48 {
             return None;
         }
-        let months = if frequency == "weekly" { 0 } else { step_months };
+        let months = if frequency == "weekly" {
+            0
+        } else {
+            step_months
+        };
         if frequency == "weekly" {
             candidate_local += Duration::days(7);
         } else {
@@ -439,9 +450,7 @@ pub fn compute_next_named_anchor(
                 month = next_month_clamped(month);
             }
             candidate_local = tz_parsed
-                .from_local_datetime(
-                    &month.and_hms_opt(hh, mm, 0).expect("valid hms"),
-                )
+                .from_local_datetime(&month.and_hms_opt(hh, mm, 0).expect("valid hms"))
                 .latest()?;
         }
     }
@@ -510,15 +519,15 @@ mod tests {
     #[test]
     fn daily_anchor_skips_to_tomorrow_when_past() {
         // 2026-11-08T10:00Z; anchor 09:00 UTC -> next run tomorrow 09:00Z.
-        let next = compute_next_named_anchor("daily", "09:00", "UTC", "2026-11-08T10:00:00.000Z")
-            .unwrap();
+        let next =
+            compute_next_named_anchor("daily", "09:00", "UTC", "2026-11-08T10:00:00.000Z").unwrap();
         assert!(next.starts_with("2026-11-09T09:00:00"));
     }
 
     #[test]
     fn daily_anchor_later_today_when_not_past() {
-        let next = compute_next_named_anchor("daily", "23:00", "UTC", "2026-11-08T10:00:00.000Z")
-            .unwrap();
+        let next =
+            compute_next_named_anchor("daily", "23:00", "UTC", "2026-11-08T10:00:00.000Z").unwrap();
         assert!(next.starts_with("2026-11-08T23:00:00"));
     }
 
@@ -531,30 +540,60 @@ mod tests {
         // Day-drift semantics: after a clamp (Oct 31 -> Nov 30) the original
         // 31 is not recoverable from the previous run time, so the anchor
         // becomes the 30th going forward. Documented behavior.
-        let next2 = compute_next_named_anchor("monthly", "08:00", "UTC", "2026-11-30T09:00:00.000Z")
-            .unwrap();
+        let next2 =
+            compute_next_named_anchor("monthly", "08:00", "UTC", "2026-11-30T09:00:00.000Z")
+                .unwrap();
         assert!(next2.starts_with("2026-12-30T08:00:00"), "{next2}");
     }
 
     #[test]
     fn timezone_offsets_apply() {
         // 08:00 in Europe/Berlin (UTC+1 in November) = 07:00Z.
-        let next = compute_next_named_anchor("daily", "08:00", "Europe/Berlin", "2026-11-08T09:00:00.000Z")
-            .unwrap();
+        let next = compute_next_named_anchor(
+            "daily",
+            "08:00",
+            "Europe/Berlin",
+            "2026-11-08T09:00:00.000Z",
+        )
+        .unwrap();
         assert!(next.starts_with("2026-11-09T07:00:00"), "{next}");
     }
 
     #[test]
     fn unknown_frequency_or_tz_is_none() {
-        assert!(compute_next_named_anchor("yearly", "08:00", "UTC", "2026-11-08T09:00:00.000Z").is_none());
-        assert!(compute_next_named_anchor("daily", "08:00", "Mars/Olympus", "2026-11-08T09:00:00.000Z").is_none());
-        assert!(compute_next_named_anchor("daily", "99:00", "UTC", "2026-11-08T09:00:00.000Z").is_none());
+        assert!(
+            compute_next_named_anchor("yearly", "08:00", "UTC", "2026-11-08T09:00:00.000Z")
+                .is_none()
+        );
+        assert!(compute_next_named_anchor(
+            "daily",
+            "08:00",
+            "Mars/Olympus",
+            "2026-11-08T09:00:00.000Z"
+        )
+        .is_none());
+        assert!(
+            compute_next_named_anchor("daily", "99:00", "UTC", "2026-11-08T09:00:00.000Z")
+                .is_none()
+        );
     }
 
     #[test]
     fn fingerprint_is_stable_across_calls() {
-        let a = finding_fingerprint("nmap", Some("example.com"), None, "Network Service", "Open port: 22/tcp");
-        let b = finding_fingerprint("nmap", Some("example.com"), None, "Network Service", "Open port: 22/tcp");
+        let a = finding_fingerprint(
+            "nmap",
+            Some("example.com"),
+            None,
+            "Network Service",
+            "Open port: 22/tcp",
+        );
+        let b = finding_fingerprint(
+            "nmap",
+            Some("example.com"),
+            None,
+            "Network Service",
+            "Open port: 22/tcp",
+        );
         assert_eq!(a, b);
         assert_eq!(a.len(), 64, "sha256 hex");
     }

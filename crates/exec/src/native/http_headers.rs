@@ -281,9 +281,7 @@ pub(crate) fn client_builder(
                 // Sprint 2.3 (#6): case-insensitive, trailing-dot-normalized
                 // same-host comparison (net_scope::same_host).
                 let same = match (attempt.url().host_str(), original.host_str()) {
-                    (Some(to), Some(from)) => {
-                        secuscan_core::net_scope::same_host(from, to)
-                    }
+                    (Some(to), Some(from)) => secuscan_core::net_scope::same_host(from, to),
                     _ => false,
                 };
                 if same {

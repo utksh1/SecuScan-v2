@@ -329,47 +329,11 @@ fn truncate_json(s: &str, n: usize) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn openapi_paths_extracted() {
-        let spec =
-            r#"{"openapi":"3.0.0","paths":{"/pets":{"get":{},"post":{}},"/pets/{id}":{"get":{}}}}"#;
-        let v = parse_spec(spec).unwrap();
-        let ops = operations(&v);
-        assert!(ops.contains(&"GET /pets".into()));
-        assert!(ops.contains(&"POST /pets".into()));
-        assert_eq!(ops.len(), 3);
-    }
-
-    #[test]
-    fn yaml_spec_parses() {
-        let spec = "openapi: 3.0.0\npaths:\n  /health:\n    get: {}\n";
-        let v = parse_spec(spec).unwrap();
-        assert!(operations(&v).contains(&"GET /health".into()));
-    }
-
-    #[test]
-    fn secret_keys_detected() {
-        assert_eq!(json_secret_key(r#"{"ok":true}"#), None);
-        assert_eq!(
-            json_secret_key(r#"{"access_token":"x"}"#).as_deref(),
-            Some("access_token")
-        );
-        assert_eq!(json_secret_key("not-json"), None);
-    }
-}
-
 // --- Sprint 2.4 (#29): deep GraphQL audit -------------------------------------------
 
 /// Parse the introspection response into an endpoint map (queries, mutations,
 /// types) and produce findings for the audit surface.
-async fn graphql_audit(
-    client: &reqwest::Client,
-    gql: &str,
-) -> Vec<Finding> {
+async fn graphql_audit(client: &reqwest::Client, gql: &str) -> Vec<Finding> {
     let mut out = Vec::new();
 
     // 1. Introspection query
@@ -426,19 +390,39 @@ async fn graphql_audit(
     let type_count = schema
         .pointer("/types")
         .and_then(|t| t.as_array())
-        .map(|a| a.iter().filter(|t| {
-            let kind = t.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-            kind == "OBJECT" && !t.get("name").and_then(|n| n.as_str()).unwrap_or("").starts_with("__")
-        }).count())
+        .map(|a| {
+            a.iter()
+                .filter(|t| {
+                    let kind = t.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+                    kind == "OBJECT"
+                        && !t
+                            .get("name")
+                            .and_then(|n| n.as_str())
+                            .unwrap_or("")
+                            .starts_with("__")
+                })
+                .count()
+        })
         .unwrap_or(0);
 
     // Sensitive operation names
-    let sensitive_prefixes = ["delete", "remove", "create", "update", "set", "admin", "user"];
+    let sensitive_prefixes = [
+        "delete", "remove", "create", "update", "set", "admin", "user",
+    ];
     let mut sensitive_ops = Vec::new();
     for f in query_fields.iter().chain(mutation_fields.iter()) {
-        let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
+        let name = f
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_lowercase();
         if sensitive_prefixes.iter().any(|p| name.starts_with(p)) {
-            sensitive_ops.push(f.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string());
+            sensitive_ops.push(
+                f.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
         }
     }
     if !sensitive_ops.is_empty() {
@@ -475,7 +459,10 @@ async fn graphql_audit(
         let dos_status = dos_resp.status().as_u16();
         if dos_status == 200 {
             let dos_text = dos_resp.text().await.unwrap_or_default();
-            if dos_text.contains("__typename") && !dos_text.contains("depth") && !dos_text.contains("too deep") {
+            if dos_text.contains("__typename")
+                && !dos_text.contains("depth")
+                && !dos_text.contains("too deep")
+            {
                 out.push(Finding {
                     title: "GraphQL DoS: deeply nested queries accepted".into(),
                     category: "API".into(),
@@ -517,8 +504,18 @@ async fn graphql_audit(
         remediation: "Ensure every operation has appropriate authorization and rate limits.".into(),
         proof: format!(
             "queries: {}; mutations: {}",
-            query_fields.iter().filter_map(|f| f.get("name")).map(|n| n.as_str().unwrap_or("")).collect::<Vec<_>>().join(", "),
-            mutation_fields.iter().filter_map(|f| f.get("name")).map(|n| n.as_str().unwrap_or("")).collect::<Vec<_>>().join(", ")
+            query_fields
+                .iter()
+                .filter_map(|f| f.get("name"))
+                .map(|n| n.as_str().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(", "),
+            mutation_fields
+                .iter()
+                .filter_map(|f| f.get("name"))
+                .map(|n| n.as_str().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         url: Some(gql.to_string()),
         metadata: json!({
@@ -533,7 +530,11 @@ async fn graphql_audit(
     let mut idor_checked = 0;
     for f in &query_fields {
         let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
-        let args = f.get("args").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+        let args = f
+            .get("args")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
         let has_id_arg = args.iter().any(|a| {
             let arg_type = a
                 .pointer("/type/ofType/ofType/name")
@@ -552,7 +553,8 @@ async fn graphql_audit(
             if let Ok(idor_resp) = client.post(gql).json(&idor_body).send().await {
                 let idor_status = idor_resp.status().as_u16();
                 let idor_text = idor_resp.text().await.unwrap_or_default();
-                let has_data = idor_text.contains("\"data\":{") && !idor_text.contains("\"data\":null");
+                let has_data =
+                    idor_text.contains("\"data\":{") && !idor_text.contains("\"data\":null");
                 let has_errors = idor_text.contains("\"errors\"");
                 if has_data && !has_errors {
                     out.push(Finding {
@@ -569,7 +571,9 @@ async fn graphql_audit(
                                       requesting user owns the resource, not just that they \
                                       are authenticated)."
                             .into(),
-                        proof: format!("POST {gql}\nquery: {idor_query}\n→ {idor_status} with data"),
+                        proof: format!(
+                            "POST {gql}\nquery: {idor_query}\n→ {idor_status} with data"
+                        ),
                         url: Some(gql.to_string()),
                         metadata: json!({ "check": "idor", "query": name, "probe_id": 0 }),
                         cwe: Some("CWE-639".into()),
@@ -586,3 +590,36 @@ async fn graphql_audit(
 }
 
 const INTROSPECTION_QUERY: &str = r#"query IntrospectionQuery { __schema { queryType { name } mutationType { name } types { kind name fields { name args { name type { name kind ofType { name kind } } } } } } }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openapi_paths_extracted() {
+        let spec =
+            r#"{"openapi":"3.0.0","paths":{"/pets":{"get":{},"post":{}},"/pets/{id}":{"get":{}}}}"#;
+        let v = parse_spec(spec).unwrap();
+        let ops = operations(&v);
+        assert!(ops.contains(&"GET /pets".into()));
+        assert!(ops.contains(&"POST /pets".into()));
+        assert_eq!(ops.len(), 3);
+    }
+
+    #[test]
+    fn yaml_spec_parses() {
+        let spec = "openapi: 3.0.0\npaths:\n  /health:\n    get: {}\n";
+        let v = parse_spec(spec).unwrap();
+        assert!(operations(&v).contains(&"GET /health".into()));
+    }
+
+    #[test]
+    fn secret_keys_detected() {
+        assert_eq!(json_secret_key(r#"{"ok":true}"#), None);
+        assert_eq!(
+            json_secret_key(r#"{"access_token":"x"}"#).as_deref(),
+            Some("access_token")
+        );
+        assert_eq!(json_secret_key("not-json"), None);
+    }
+}

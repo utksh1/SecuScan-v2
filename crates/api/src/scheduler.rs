@@ -74,15 +74,13 @@ async fn process_one(state: &SharedState, s: &ScheduleRow, now_ts: &str) -> DueO
     // of (anchor_time, tz); legacy schedules use now + interval. `once`
     // schedules are disabled after firing (next anchor irrelevant).
     let next_anchor = match (&s.frequency, &s.anchor_time, &s.tz) {
-        (Some(f), anchor, tz) => {
-            secuscan_core::models::compute_next_named_anchor(
-                f.as_str(),
-                anchor.as_deref().unwrap_or("00:00"),
-                tz.as_deref().unwrap_or("UTC"),
-                now_ts,
-            )
-            .unwrap_or_else(|| add_seconds_iso(now_ts, s.interval_seconds))
-        }
+        (Some(f), anchor, tz) => secuscan_core::models::compute_next_named_anchor(
+            f.as_str(),
+            anchor.as_deref().unwrap_or("00:00"),
+            tz.as_deref().unwrap_or("UTC"),
+            now_ts,
+        )
+        .unwrap_or_else(|| add_seconds_iso(now_ts, s.interval_seconds)),
         (None, _, _) => add_seconds_iso(now_ts, s.interval_seconds),
     };
     let is_once = s.frequency.as_deref() == Some("once");
@@ -147,7 +145,7 @@ async fn process_one(state: &SharedState, s: &ScheduleRow, now_ts: &str) -> DueO
         auth_profile_id: None,
         report_callback: None,
         max_scan_time_minutes: None,
-};
+    };
 
     match validate_and_create_task(state, &user, &req, None, Some(&s.id)).await {
         Ok((task, manifest, inputs)) => {
@@ -201,12 +199,14 @@ pub async fn run_loop(state: SharedState, tick_secs: u64) {
     let tick = std::time::Duration::from_secs(tick_secs.max(1));
     // Daily maintenance (Max-Parity Sprint 1.3, task 3.5): purge OOB
     // handlers past their TTL + their hits.
-    let mut next_maintenance = tokio::time::Instant::now() + std::time::Duration::from_secs(24 * 3600);
+    let mut next_maintenance =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(24 * 3600);
     loop {
         tokio::time::sleep(tick).await;
         run_due(&state).await;
         if tokio::time::Instant::now() >= next_maintenance {
-            next_maintenance = tokio::time::Instant::now() + std::time::Duration::from_secs(24 * 3600);
+            next_maintenance =
+                tokio::time::Instant::now() + std::time::Duration::from_secs(24 * 3600);
             match secuscan_db::repo::oob::purge_expired(&state.db).await {
                 Ok(n) if n > 0 => {
                     tracing::info!("OOB maintenance purged {n} expired handler/hit rows");

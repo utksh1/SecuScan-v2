@@ -47,11 +47,16 @@ pub async fn fire_diff_rules(
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        eprintln!(
-            "DEBUG fire_diff_rules: rule {} enabled={} triggers={:?}",
-            rule.id, rule.enabled, triggers
+        tracing::debug!(
+            rule_id = %rule.id,
+            enabled = rule.enabled,
+            ?triggers,
+            "fire_diff_rules: evaluating rule"
         );
-        if !triggers.iter().any(|t| t.get("kind").and_then(|k| k.as_str()) == Some("diff")) {
+        if !triggers
+            .iter()
+            .any(|t| t.get("kind").and_then(|k| k.as_str()) == Some("diff"))
+        {
             continue;
         }
         let actions = rule_def
@@ -210,26 +215,30 @@ async fn dispatch(
             // webhook-specific opt-out (SECUSCAN_WEBHOOK_ALLOW_PRIVATE,
             // local-first receivers) joins the general outbound policy. A
             // rejection here is a FAILED DELIVERY and must be logged.
-            let dest_failure: Option<String> =
-                if let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)) {
-                    let mut policy = secuscan_core::net_scope::OutboundPolicy::from_env();
-                    if std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE").ok().as_deref()
-                        == Some("true")
-                    {
-                        policy.allow_private = true;
-                    }
-                    let h = host.clone();
-                    match tokio::task::spawn_blocking(move || policy.resolve_and_check(&h))
-                        .await
-                        .map_err(|e| e.to_string())
-                    {
-                        Ok(Ok(_)) => None,
-                        Ok(Err(e)) => Some(format!("webhook destination rejected: {e}")),
-                        Err(e) => return Err(e),
-                    }
-                } else {
-                    None
-                };
+            let dest_failure: Option<String> = if let Some(host) = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+            {
+                let mut policy = secuscan_core::net_scope::OutboundPolicy::from_env();
+                if std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE")
+                    .ok()
+                    .as_deref()
+                    == Some("true")
+                {
+                    policy.allow_private = true;
+                }
+                let h = host.clone();
+                match tokio::task::spawn_blocking(move || policy.resolve_and_check(&h))
+                    .await
+                    .map_err(|e| e.to_string())
+                {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(e)) => Some(format!("webhook destination rejected: {e}")),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                None
+            };
             let send_result = if let Some(msg) = dest_failure {
                 ("failed", None, Some(msg))
             } else {
@@ -355,8 +364,10 @@ async fn dispatch(
 /// `SECUSCAN_WEBHOOK_ALLOW_PRIVATE=true` (local-first deployments, CI on the
 /// same host). Sprint 2.1 scan-completion callbacks share this policy.
 pub fn webhook_url_allowed(url: &str) -> Result<(), String> {
-    let allow_private =
-        std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE").ok().as_deref() == Some("true");
+    let allow_private = std::env::var("SECUSCAN_WEBHOOK_ALLOW_PRIVATE")
+        .ok()
+        .as_deref()
+        == Some("true");
     webhook_url_allowed_with(url, allow_private)
 }
 

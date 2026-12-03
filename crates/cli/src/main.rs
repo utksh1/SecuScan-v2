@@ -502,40 +502,6 @@ fn serve() -> Result<()> {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn input_parsing() {
-        let m = parse_inputs(&[
-            "target=127.0.0.1".to_string(),
-            "verbose=true".to_string(),
-            "count=5".to_string(),
-            "note=hello world".to_string(),
-        ])
-        .unwrap();
-        assert_eq!(m.get("target").unwrap(), &serde_json::json!("127.0.0.1"));
-        assert_eq!(m.get("verbose").unwrap(), &serde_json::json!(true));
-        assert_eq!(m.get("count").unwrap(), &serde_json::json!(5));
-        assert_eq!(m.get("note").unwrap(), &serde_json::json!("hello world"));
-    }
-
-    #[test]
-    fn bad_input_rejected() {
-        assert!(parse_inputs(&["nokeyvalue".to_string()]).is_err());
-    }
-
-    #[test]
-    fn truncation() {
-        assert_eq!(truncate("short", 10), "short");
-        let long = "x".repeat(50);
-        let t = truncate(&long, 20);
-        assert_eq!(t.chars().count(), 20);
-    }
-}
-
-
 /// Remote scan mode (Sprint 4, issue #34): drives a SecuScan server's REST
 /// API from CI — launch, poll to completion, apply a severity gate.
 async fn run_remote(
@@ -603,7 +569,7 @@ async fn run_remote(
 
     // Poll to terminal state.
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_seconds);
-    let mut status = String::new();
+    let mut status: String;
     loop {
         if std::time::Instant::now() >= deadline {
             eprintln!("timeout waiting for task {task_id}");
@@ -629,7 +595,9 @@ async fn run_remote(
     }
 
     // Fetch findings (final gate input).
-    let mut req = client.get(format!("{base}/api/v1/findings?task_id={task_id}&limit=1000"));
+    let mut req = client.get(format!(
+        "{base}/api/v1/findings?task_id={task_id}&limit=1000"
+    ));
     if !key.is_empty() {
         req = req.header("x-api-key", &key);
     }
@@ -683,4 +651,37 @@ async fn run_remote(
         return 2;
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_parsing() {
+        let m = parse_inputs(&[
+            "target=127.0.0.1".to_string(),
+            "verbose=true".to_string(),
+            "count=5".to_string(),
+            "note=hello world".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(m.get("target").unwrap(), &serde_json::json!("127.0.0.1"));
+        assert_eq!(m.get("verbose").unwrap(), &serde_json::json!(true));
+        assert_eq!(m.get("count").unwrap(), &serde_json::json!(5));
+        assert_eq!(m.get("note").unwrap(), &serde_json::json!("hello world"));
+    }
+
+    #[test]
+    fn bad_input_rejected() {
+        assert!(parse_inputs(&["nokeyvalue".to_string()]).is_err());
+    }
+
+    #[test]
+    fn truncation() {
+        assert_eq!(truncate("short", 10), "short");
+        let long = "x".repeat(50);
+        let t = truncate(&long, 20);
+        assert_eq!(t.chars().count(), 20);
+    }
 }

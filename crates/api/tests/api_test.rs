@@ -479,7 +479,10 @@ async fn full_task_lifecycle_with_findings_and_reports() {
     let resp = auth(c.post(format!("{}/tasks", s.base)))
         .json(&serde_json::json!({
             "plugin_id": "port-scanner",
-            "inputs": {"target": "127.0.0.1", "ports": format!("{},{}", port, port + 1)},
+            // One open port (ours) and one known-closed port. `port + 1` was
+            // racy: parallel tests' ephemeral listeners can land on it. Port
+            // 1 (tcpmux) is privileged and never listened on in test envs.
+            "inputs": {"target": "127.0.0.1", "ports": format!("{port},1")},
             "consent_granted": true,
         }))
         .send()
@@ -1299,6 +1302,116 @@ async fn last_admin_cannot_be_demoted() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 409);
+}
+
+/// Regression: the per-user dashboard SQL had unbalanced parentheses, so
+/// every non-admin call returned 500 (only admin was ever exercised).
+#[tokio::test]
+async fn dashboard_summary_works_for_non_admin() {
+    let s = spawn_app().await;
+    let (c, admin_token) = login(&s).await;
+
+    let resp = c
+        .post(format!("{}/admin/users", s.base))
+        .bearer_auth(&admin_token)
+        .json(&serde_json::json!({
+            "email": "dash-scanner@test.local", "name": "Scanner",
+            "password": "scanner-pass-123", "role": "scanner"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let body: serde_json::Value = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({
+            "email": "dash-scanner@test.local", "password": "scanner-pass-123"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    // One finished task of the scanner's own, so the counters have data.
+    let task: serde_json::Value = c
+        .post(format!("{}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "plugin_id": "port-scanner",
+            "inputs": {"target": "127.0.0.1", "ports": "1"},
+            "consent_granted": true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task_id = task["id"].as_str().expect("task created").to_string();
+    wait_terminal(&c, &s.base, &token, &task_id).await;
+
+    for query in ["", "?workspace_id=none"] {
+        let resp = c
+            .get(format!("{}/dashboard/summary{query}", s.base))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "dashboard{query} as scanner");
+        let d: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(d["tasks"]["total"], 1, "dashboard{query}: {d}");
+    }
+}
+
+/// Regression: DEPLOYMENT.md documents `GET /workers` (admin fleet
+/// registry) but the handler was never routed, so it returned 404.
+#[tokio::test]
+async fn workers_registry_is_routed_and_admin_only() {
+    let s = spawn_app().await;
+    let (c, admin_token) = login(&s).await;
+
+    let resp = c
+        .get(format!("{}/workers", s.base))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert!(body["items"].is_array(), "{body}");
+
+    let resp = c
+        .post(format!("{}/admin/users", s.base))
+        .bearer_auth(&admin_token)
+        .json(&serde_json::json!({
+            "email": "workers-viewer@test.local", "name": "V",
+            "password": "viewer-pass-123", "role": "viewer"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201);
+    let v: serde_json::Value = c
+        .post(format!("{}/auth/login", s.base))
+        .json(&serde_json::json!({
+            "email": "workers-viewer@test.local", "password": "viewer-pass-123"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let resp = c
+        .get(format!("{}/workers", s.base))
+        .bearer_auth(v["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
 }
 
 // ---------------------------------------------------------------------------
@@ -3077,10 +3190,11 @@ async fn mcp_scan_approvals_are_out_of_band_scoped_one_use_and_audited() {
     )
     .await
     .unwrap();
-    let key = secuscan_db::repo::api_keys::create(&s.state.db, &scanner.id, "dedicated MCP agent", None)
-        .await
-        .unwrap()
-        .raw;
+    let key =
+        secuscan_db::repo::api_keys::create(&s.state.db, &scanner.id, "dedicated MCP agent", None)
+            .await
+            .unwrap()
+            .raw;
 
     let scan = serde_json::json!({
         "plugin_id": "port-scanner",
@@ -3323,9 +3437,10 @@ async fn scoped_mcp_keys_are_denied_direct_rest_mutations_and_revoked() {
     .await
     .unwrap();
 
-    let legacy = secuscan_db::repo::api_keys::create(&s.state.db, &scanner.id, "legacy scanner", None)
-        .await
-        .unwrap();
+    let legacy =
+        secuscan_db::repo::api_keys::create(&s.state.db, &scanner.id, "legacy scanner", None)
+            .await
+            .unwrap();
     assert_eq!(legacy.row.scope, "full");
 
     let issue_url = format!("{}/admin/mcp-keys", s.base);
@@ -3933,9 +4048,17 @@ async fn oob_payload_serving_correlates_and_auto_opens_findings() {
     assert!(js.contains("location.pathname"), "beacons are relative");
 
     // 3. Bare callback records a hit (does NOT serve the script).
-    let resp = c.get(format!("{}/oob/{}", s.base, secret)).send().await.unwrap();
+    let resp = c
+        .get(format!("{}/oob/{}", s.base, secret))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text().await.unwrap(), "", "bare callback has empty body");
+    assert_eq!(
+        resp.text().await.unwrap(),
+        "",
+        "bare callback has empty body"
+    );
     let row: serde_json::Value = c
         .get(format!("{}/oob-handlers/{}", s.base, handler_id))
         .bearer_auth(&token)
@@ -3975,7 +4098,9 @@ async fn oob_payload_serving_correlates_and_auto_opens_findings() {
         let url = format!("{}/oob/{}?m={}{}", s.base, secret, marker, q);
         c.get(url).send()
     };
-    let resp = beacon("&t=cookies&d=sessionid%3Dleaked-value").await.unwrap();
+    let resp = beacon("&t=cookies&d=sessionid%3Dleaked-value")
+        .await
+        .unwrap();
     assert_eq!(resp.status(), 200);
     assert_eq!(
         resp.headers()
@@ -4009,8 +4134,13 @@ async fn oob_payload_serving_correlates_and_auto_opens_findings() {
         .collect();
     assert_eq!(correlated.len(), 3, "marker beacons correlate to the task");
     assert!(
-        correlated.iter().any(|h| h["payload"]["stream"] == "cookies"
-            && h["payload"]["data"].as_str().unwrap_or("").contains("sessionid")),
+        correlated
+            .iter()
+            .any(|h| h["payload"]["stream"] == "cookies"
+                && h["payload"]["data"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("sessionid")),
         "cookie beacon carries stream + data"
     );
 
@@ -4033,7 +4163,10 @@ async fn oob_payload_serving_correlates_and_auto_opens_findings() {
     let f = oob_findings[0];
     assert_eq!(f["kind"], "validated_issue");
     assert_eq!(f["confidence"], "certain");
-    assert!(f["proof"].as_str().unwrap().contains("sessionid"), "proof carries beacon data");
+    assert!(
+        f["proof"].as_str().unwrap().contains("sessionid"),
+        "proof carries beacon data"
+    );
 
     // 7. Repeat beacon does NOT duplicate the finding.
     beacon("&t=html&d=again").await.unwrap();
@@ -4098,7 +4231,10 @@ async fn oob_scanner_fails_loudly_when_public_url_missing() {
     .await;
     assert_eq!(outcome.status, secuscan_core::models::TaskStatus::Failed);
     assert!(
-        outcome.error.unwrap_or_default().contains("SECUSCAN_PUBLIC_URL"),
+        outcome
+            .error
+            .unwrap_or_default()
+            .contains("SECUSCAN_PUBLIC_URL"),
         "error names the missing env var"
     );
 }
@@ -4200,7 +4336,7 @@ async fn findings_triage_surface_end_to_end() {
         .await
         .unwrap();
     let task: serde_json::Value = resp.json().await.unwrap();
-    let done = wait_task_terminal(&s, task["id"].as_str().unwrap()).await;
+    let _done = wait_task_terminal(&s, task["id"].as_str().unwrap()).await;
     let task_id = task["id"].as_str().unwrap().to_string();
     let findings: serde_json::Value = c
         .get(format!("{}/findings?task_id={}", s.base, task_id))
@@ -4213,10 +4349,7 @@ async fn findings_triage_surface_end_to_end() {
         .unwrap();
     let items = findings["items"].as_array().unwrap().clone();
     assert!(items.len() >= 3, "sevtest emits 3 findings");
-    let critical_id = items
-        .iter()
-        .find(|f| f["severity"] == "critical")
-        .unwrap()["id"]
+    let critical_id = items.iter().find(|f| f["severity"] == "critical").unwrap()["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -4253,10 +4386,7 @@ async fn findings_triage_surface_end_to_end() {
         .text()
         .await
         .unwrap();
-    assert!(
-        csv.contains("cve,cvss_v3"),
-        "CSV carries enrichment header"
-    );
+    assert!(csv.contains("cve,cvss_v3"), "CSV carries enrichment header");
     let html = c
         .get(format!("{}/tasks/{}/report/html", s.base, task_id))
         .bearer_auth(&token)
@@ -4284,7 +4414,10 @@ async fn findings_triage_surface_end_to_end() {
     assert_eq!(body["severity_original"], "critical", "original preserved");
 
     // 3. Bulk triage: mark all as false_positive with one call.
-    let ids: Vec<String> = items.iter().map(|f| f["id"].as_str().unwrap().to_string()).collect();
+    let ids: Vec<String> = items
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_string())
+        .collect();
     let resp = c
         .patch(format!("{}/findings/bulk", s.base))
         .bearer_auth(&token)
@@ -4307,7 +4440,11 @@ async fn findings_triage_surface_end_to_end() {
         .await
         .unwrap();
     assert!(
-        after["items"].as_array().unwrap().iter().all(|f| f["analyst_status"] == "false_positive"),
+        after["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["analyst_status"] == "false_positive"),
         "bulk applied to all"
     );
 
@@ -4334,7 +4471,10 @@ async fn findings_triage_surface_end_to_end() {
         .text()
         .await
         .unwrap();
-    assert!(csv_all.lines().count() >= 4, "include_ignored restores rows");
+    assert!(
+        csv_all.lines().count() >= 4,
+        "include_ignored restores rows"
+    );
 
     // 5. Manual finding creation (from template data in-body).
     let resp = c
@@ -4366,7 +4506,15 @@ async fn findings_triage_surface_end_to_end() {
             ),
             None => format!("{}/findings?task_id={}&limit=2", s.base, task_id),
         };
-        let page: serde_json::Value = c.get(&url).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+        let page: serde_json::Value = c
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         for f in page["items"].as_array().unwrap() {
             seen.insert(f["id"].as_str().unwrap().to_string());
         }
@@ -4378,7 +4526,11 @@ async fn findings_triage_surface_end_to_end() {
         assert!(pages < 20, "pagination terminated");
     }
     let expected_total = after["items"].as_array().unwrap().len() + 1; // + manual
-    assert_eq!(seen.len(), expected_total, "cursor pages cover every finding exactly once");
+    assert_eq!(
+        seen.len(),
+        expected_total,
+        "cursor pages cover every finding exactly once"
+    );
     assert!(pages >= 2, "pagination actually paginated");
 }
 
@@ -4452,8 +4604,16 @@ async fn report_callback_delivers_signed_payload_on_finish() {
         // HMAC construction (block size 64) matching notifications_engine.
         let key = b"shared-secret-1";
         let msg = body.as_bytes();
-        let ipad: Vec<u8> = key.iter().map(|b| b ^ 0x36).chain(std::iter::repeat(0x36).take(64 - key.len())).collect();
-        let opad: Vec<u8> = key.iter().map(|b| b ^ 0x5c).chain(std::iter::repeat(0x5c).take(64 - key.len())).collect();
+        let ipad: Vec<u8> = key
+            .iter()
+            .map(|b| b ^ 0x36)
+            .chain(std::iter::repeat_n(0x36, 64 - key.len()))
+            .collect();
+        let opad: Vec<u8> = key
+            .iter()
+            .map(|b| b ^ 0x5c)
+            .chain(std::iter::repeat_n(0x5c, 64 - key.len()))
+            .collect();
         let mut inner = Sha256::new();
         inner.update(&ipad);
         inner.update(msg);
@@ -4517,8 +4677,13 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
     // Run 1: no baseline — becomes the baseline, no diff notification.
     backdate_schedule(&s, &sched_id).await;
     let outcomes = secuscan_api::scheduler::run_due(&s.state).await;
-    assert!(matches!(outcomes[0], secuscan_api::scheduler::DueOutcome::Launched(_, _)));
-    let secuscan_api::scheduler::DueOutcome::Launched(_, task1_id) = &outcomes[0] else { unreachable!() };
+    assert!(matches!(
+        outcomes[0],
+        secuscan_api::scheduler::DueOutcome::Launched(_, _)
+    ));
+    let secuscan_api::scheduler::DueOutcome::Launched(_, task1_id) = &outcomes[0] else {
+        unreachable!()
+    };
     let task1_id = task1_id.clone();
     let t1 = wait_task_terminal(&s, &task1_id).await;
     assert_eq!(t1.status, "completed");
@@ -4529,7 +4694,9 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
     // re-runs run1 → all unchanged → no notification).
     backdate_schedule(&s, &sched_id).await;
     let outcomes = secuscan_api::scheduler::run_due(&s.state).await;
-    let secuscan_api::scheduler::DueOutcome::Launched(_, task2_id) = &outcomes[0] else { unreachable!() };
+    let secuscan_api::scheduler::DueOutcome::Launched(_, task2_id) = &outcomes[0] else {
+        unreachable!()
+    };
     wait_task_terminal(&s, task2_id).await;
 
     // Run 3: patch the schedule inputs to run2 (B critical, C medium, D low,
@@ -4546,7 +4713,9 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
     assert_eq!(resp.status(), 200);
     backdate_schedule(&s, &sched_id).await;
     let outcomes = secuscan_api::scheduler::run_due(&s.state).await;
-    let secuscan_api::scheduler::DueOutcome::Launched(_, task3_id) = &outcomes[0] else { unreachable!() };
+    let secuscan_api::scheduler::DueOutcome::Launched(_, task3_id) = &outcomes[0] else {
+        unreachable!()
+    };
     let task3_id = task3_id.clone();
     let t3 = wait_task_terminal(&s, &task3_id).await;
     assert_eq!(t3.status, "completed");
@@ -4594,13 +4763,21 @@ async fn scheduled_runs_auto_diff_and_fire_diff_notifications() {
     // The payload carries the diff summary with the classified changes.
     let payload = &diff_events[0]["payload"];
     assert_eq!(payload["diff"]["new"], 1, "one new finding (C)");
-    assert_eq!(payload["diff"]["regressed"], 1, "B regressed high->critical");
+    assert_eq!(
+        payload["diff"]["regressed"], 1,
+        "B regressed high->critical"
+    );
     // Runs 1 (no baseline) and 2 (unchanged) fired nothing.
     let earlier = log["items"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["task_id"].as_str().map(|t| t == task1_id || t == task2_id).unwrap_or(false))
+        .filter(|e| {
+            e["task_id"]
+                .as_str()
+                .map(|t| t == task1_id || t == task2_id)
+                .unwrap_or(false)
+        })
         .count();
     assert_eq!(earlier, 0, "unchanged runs do not fire diff notifications");
 }

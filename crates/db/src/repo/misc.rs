@@ -194,7 +194,7 @@ pub async fn register_worker(
     .bind(name)
     .bind(tags)
     .bind(max_concurrent)
-    .bind(&crate::now())
+    .bind(crate::now())
     .execute(db)
     .await?;
     Ok(())
@@ -202,7 +202,7 @@ pub async fn register_worker(
 
 pub async fn heartbeat_worker(db: &SqlitePool, id: &str) -> DbResult<()> {
     sqlx::query("UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2")
-        .bind(&crate::now())
+        .bind(crate::now())
         .bind(id)
         .execute(db)
         .await?;
@@ -219,12 +219,10 @@ pub async fn bump_worker_claims(db: &SqlitePool, id: &str, delta: i64) -> DbResu
 }
 
 pub async fn list_workers(db: &SqlitePool) -> DbResult<Vec<crate::models::WorkerRow>> {
-    sqlx::query_as::<_, crate::models::WorkerRow>(
-        "SELECT * FROM workers ORDER BY created_at ASC",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(Into::into)
+    sqlx::query_as::<_, crate::models::WorkerRow>("SELECT * FROM workers ORDER BY created_at ASC")
+        .fetch_all(db)
+        .await
+        .map_err(Into::into)
 }
 
 pub async fn prune_dead_workers(db: &SqlitePool, timeout_secs: i64) -> DbResult<u64> {
@@ -267,12 +265,12 @@ pub async fn dashboard_summary(
         SELECT 1 FROM workspaces w WHERE w.id = workspace_id
         AND (w.access_mode = 'shared' OR w.created_by = ?1 OR EXISTS (
             SELECT 1 FROM workspace_members wm
-            WHERE wm.workspace_id = w.id AND wm.user_id = ?1)))";
+            WHERE wm.workspace_id = w.id AND wm.user_id = ?1))))";
     let vis_findings = " AND (t.workspace_id IS NULL OR EXISTS (
         SELECT 1 FROM workspaces w WHERE w.id = t.workspace_id
         AND (w.access_mode = 'shared' OR w.created_by = ?1 OR EXISTS (
             SELECT 1 FROM workspace_members wm
-            WHERE wm.workspace_id = w.id AND wm.user_id = ?1)))";
+            WHERE wm.workspace_id = w.id AND wm.user_id = ?1))))";
 
     // --- task-table counters (workspace column is unaliased) -------------
     let status_sql = match user_id {

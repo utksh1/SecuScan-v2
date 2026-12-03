@@ -35,13 +35,6 @@ struct WpContext {
     version: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct WpProbe {
-    url: String,
-    body: String,
-    status: u16,
-}
-
 #[async_trait]
 impl NativeScanner for WordpressAudit {
     fn id(&self) -> &'static str {
@@ -93,10 +86,7 @@ impl NativeScanner for WordpressAudit {
             return Ok(findings);
         }
         let (content, version) = detect_context(&home_body);
-        let wp = WpContext {
-            content,
-            version,
-        };
+        let wp = WpContext { content, version };
 
         // Version disclosure (meta generator).
         if let Some(v) = &wp.version {
@@ -223,11 +213,11 @@ fn detect_context(body: &str) -> (String, Option<String>) {
     let content = match body.find("wp-content") {
         Some(i) => {
             let start = body[..i]
-                .rfind(|c| c == '"' || c == '\'' || c == '(')
+                .rfind(['"', '\'', '('])
                 .map(|j| j + 1)
                 .unwrap_or(i.saturating_sub(20));
             let seg: String = body[start..]
-                .split(|c| c == '"' || c == '\'' || c == ')')
+                .split(['"', '\'', ')'])
                 .next()
                 .unwrap_or("wp-content")
                 .trim_end_matches('/')
@@ -243,21 +233,19 @@ fn detect_context(body: &str) -> (String, Option<String>) {
         }
         None => "wp-content".to_string(),
     };
-    let version = body
-        .find("name=\"generator\"")
-        .and_then(|i| {
-            let end = (i + 300).min(body.len());
-            let rest = &body[i..end];
-            rest.find("WordPress ")
-                .map(|j| {
-                    rest[j + 10..]
-                        .split(|c: char| c == '"' || c == '\'' || c == '<')
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .filter(|v| !v.is_empty())
-        });
+    let version = body.find("name=\"generator\"").and_then(|i| {
+        let end = (i + 300).min(body.len());
+        let rest = &body[i..end];
+        rest.find("WordPress ")
+            .map(|j| {
+                rest[j + 10..]
+                    .split(['"', '\'', '<'])
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .filter(|v| !v.is_empty())
+    });
     (content, version)
 }
 
@@ -282,7 +270,7 @@ fn interesting_probes(target: &str, content: &str) -> Vec<String> {
     ]
 }
 
-fn interesting_finding(url: &str, status: u16, body: &str, wp: &WpContext) -> Option<Finding> {
+fn interesting_finding(url: &str, status: u16, body: &str, _wp: &WpContext) -> Option<Finding> {
     if status != 200 {
         return None;
     }
@@ -320,8 +308,7 @@ fn interesting_finding(url: &str, status: u16, body: &str, wp: &WpContext) -> Op
             Severity::Low,
             FindingKind::Observation,
             "readme.html exposed".into(),
-            "readme.html discloses the WordPress version and install information."
-                .into(),
+            "readme.html discloses the WordPress version and install information.".into(),
             "Delete readme.html or block it at the web server.".into(),
             url,
             json!({ "check": "readme" }),
@@ -366,20 +353,21 @@ fn interesting_finding(url: &str, status: u16, body: &str, wp: &WpContext) -> Op
             json!({ "check": "timthumb" }),
         ));
     }
-    if url.contains(".bak") || url.contains(".sql") || url.ends_with("~") {
-        if lower.contains("wp-config") || lower.contains("create table") || lower.contains("insert into") || !body.is_empty() {
-            return Some(issue(
-                Severity::High,
-                FindingKind::SuspectedIssue,
-                "Configuration/backup file exposed".into(),
-                "A WordPress configuration or database backup file is publicly readable."
-                    .into(),
-                "Remove the backup from the webroot and rotate any exposed credentials."
-                    .into(),
-                url,
-                json!({ "check": "backup" }),
-            ));
-        }
+    if (url.contains(".bak") || url.contains(".sql") || url.ends_with("~"))
+        && (lower.contains("wp-config")
+            || lower.contains("create table")
+            || lower.contains("insert into")
+            || !body.is_empty())
+    {
+        return Some(issue(
+            Severity::High,
+            FindingKind::SuspectedIssue,
+            "Configuration/backup file exposed".into(),
+            "A WordPress configuration or database backup file is publicly readable.".into(),
+            "Remove the backup from the webroot and rotate any exposed credentials.".into(),
+            url,
+            json!({ "check": "backup" }),
+        ));
     }
     None
 }
@@ -405,7 +393,8 @@ async fn enum_users_three_vectors(
                 if let Some(users) = v.as_array() {
                     for u in users {
                         if let Some(slug) = u.get("slug").and_then(|s| s.as_str()) {
-                            found.entry(slug.to_string())
+                            found
+                                .entry(slug.to_string())
                                 .or_default()
                                 .push("rest-api".into());
                         }
@@ -417,11 +406,7 @@ async fn enum_users_three_vectors(
 
     // Vector 2: author archives ?author=N — follow the redirect Location.
     for id in 1..=5u32 {
-        if let Ok(resp) = no_follow
-            .get(format!("{base}/?author={id}"))
-            .send()
-            .await
-        {
+        if let Ok(resp) = no_follow.get(format!("{base}/?author={id}")).send().await {
             let status = resp.status().as_u16();
             if !(300..400).contains(&status) {
                 continue;
@@ -430,10 +415,7 @@ async fn enum_users_three_vectors(
                 // /author/<slug>/
                 if let Some(slug) = loc.split("/author/").nth(1) {
                     let slug = slug.trim_end_matches('/').trim_end_matches('/');
-                    if !slug.is_empty()
-                        && !slug.contains('?')
-                        && !slug.contains("http")
-                    {
+                    if !slug.is_empty() && !slug.contains('?') && !slug.contains("http") {
                         found
                             .entry(slug.to_string())
                             .or_default()
@@ -475,7 +457,10 @@ async fn enum_users_three_vectors(
         out.push(issue(
             Severity::Medium,
             FindingKind::SuspectedIssue,
-            format!("User enumeration possible ({} user(s), 2 vectors)", found.len()),
+            format!(
+                "User enumeration possible ({} user(s), 2 vectors)",
+                found.len()
+            ),
             "WordPress discloses usernames through public endpoints — the classic \
              WPScan enumeration surface."
                 .into(),
@@ -490,12 +475,7 @@ async fn enum_users_three_vectors(
 /// Plugin/theme discovery: probe common vulnerable plugin paths + read the
 /// plugin/theme slugs referenced by the landing page and probe their
 /// readme/changelog endpoints.
-async fn enum_addons(
-    client: &Client,
-    target: &str,
-    wp: &WpContext,
-    themes: bool,
-) -> Vec<Finding> {
+async fn enum_addons(client: &Client, target: &str, wp: &WpContext, themes: bool) -> Vec<Finding> {
     let base = target.trim_end_matches('/');
     let kind = if themes { "themes" } else { "plugins" };
     let dir = if themes {
@@ -515,8 +495,7 @@ async fn enum_addons(
                 Severity::Medium,
                 FindingKind::SuspectedIssue,
                 format!("{} directory listing enabled", capitalize(kind)),
-                "Directory indexing exposes the installed plugin/theme inventory."
-                    .into(),
+                "Directory indexing exposes the installed plugin/theme inventory.".into(),
                 "Disable autoindex for wp-content directories.".into(),
                 &dir,
                 json!({ "check": format!("{kind}-listing") }),
@@ -527,7 +506,11 @@ async fn enum_addons(
     // Known-vulnerable/abandoned plugin probes (GET-only, high-signal paths).
     let well_known: &[(&str, &str, &str)] = &[
         ("contact-form-7", "readme.txt", "Contact Form 7"),
-        ("wp-file-manager", "lib/php/index.php", "WP File Manager (file-manager)"),
+        (
+            "wp-file-manager",
+            "lib/php/index.php",
+            "WP File Manager (file-manager)",
+        ),
         ("elementor", "readme.txt", "Elementor"),
         ("woocommerce", "readme.txt", "WooCommerce"),
         ("all-in-one-seo-pack", "readme.txt", "All in One SEO"),
@@ -577,7 +560,8 @@ async fn backup_probes(client: &Client, target: &str, content: &str) -> Vec<Find
             }
             let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
             let is_config = url.contains("wp-config");
-            let is_db = body.contains("create table") || body.contains("insert into")
+            let is_db = body.contains("create table")
+                || body.contains("insert into")
                 || body.contains("wp_users");
             if (is_config && body.contains("$table_prefix"))
                 || is_db
@@ -642,9 +626,7 @@ fn capitalize(s: &str) -> String {
 
 // silence unused-method warning for Method (kept for future login-vector)
 #[allow(dead_code)]
-fn _unused(m: Method) {
-
-}
+fn _unused(_m: Method) {}
 
 #[cfg(test)]
 mod tests {
@@ -654,7 +636,8 @@ mod tests {
     fn detect_context_handles_nested_paths() {
         // Sites keep wp-content in URLs even with heavy customization; the
         // content-dir extraction keeps the path tail after the host.
-        let body = r#"<link rel="stylesheet" href="https://x.com/site/wp-content/themes/a/style.css">"#;
+        let body =
+            r#"<link rel="stylesheet" href="https://x.com/site/wp-content/themes/a/style.css">"#;
         let (content, _) = detect_context(body);
         // The detector keys on wp-content — the URL contains it, so the
         // resolved segment is the full relative path (site/wp-content).

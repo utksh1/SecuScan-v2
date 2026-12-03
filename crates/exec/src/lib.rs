@@ -73,8 +73,8 @@ pub async fn execute_task(
     let timeout = hard_timeout;
     // Soft cap (max_scan_time) = min(user cap, hard timeout); the runner
     // maps its expiry to Completed-with-partials.
-    let soft_timeout = max_scan_time_secs
-        .map(|secs| std::time::Duration::from_secs(secs).min(hard_timeout));
+    let soft_timeout =
+        max_scan_time_secs.map(|secs| std::time::Duration::from_secs(secs).min(hard_timeout));
 
     sink.emit(TaskEvent::Phase(secuscan_core::models::Phase::Running))
         .await;
@@ -98,9 +98,7 @@ pub async fn execute_task(
     }
 
     let outcome = match &manifest.engine {
-        secuscan_core::manifest::EngineSpec::Cli {
-            ok_exit_codes, ..
-        } => {
+        secuscan_core::manifest::EngineSpec::Cli { ok_exit_codes, .. } => {
             let argv = match secuscan_core::template::build_argv(&manifest.engine, inputs) {
                 Ok(a) => a,
                 Err(e) => {

@@ -134,10 +134,7 @@ impl NativeScanner for WebsiteScanner {
                     .ok()
                     .and_then(|u| u.port_or_known_default())
                     .unwrap_or(80);
-                (
-                    scope.host.clone(),
-                    std::net::SocketAddr::new(*ip, port),
-                )
+                (scope.host.clone(), std::net::SocketAddr::new(*ip, port))
             })
             .collect();
         let client = super::auth::authed_client_pinned(true, timeout, auth.as_ref(), &pins)?;
@@ -310,7 +307,7 @@ impl NativeScanner for WebsiteScanner {
             // Sprint 3.2 (#31): feature-based soft-404 classification with
             // probability + label, replacing the 4-line keyword heuristic.
             // Partial keeps the finding but demotes it (uncertain).
-            let s404 = secuscan_core::soft404::classify_body(&body, Some(&path));
+            let s404 = secuscan_core::soft404::classify_body(&body, Some(path));
             if s404.label == secuscan_core::soft404::Soft404Label::Hit {
                 soft404_skipped += 1;
                 continue;
@@ -319,8 +316,7 @@ impl NativeScanner for WebsiteScanner {
                 // Ambiguous page: keep the finding but demote to Info so an
                 // uncertain classification cannot cry wolf.
                 Severity::Info
-            } else if path.contains(".env") || path.contains(".git") || path.contains("phpinfo")
-            {
+            } else if path.contains(".env") || path.contains(".git") || path.contains("phpinfo") {
                 Severity::High
             } else {
                 Severity::Low

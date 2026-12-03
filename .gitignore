@@ -37,3 +37,6 @@ PHASED_IMPLEMENTATION_PLAN.md
 Pentest-Tools-Platform-Reverse-Engineering-Report.pdf
 .video_agent/
 .v2c/
+
+# TypeScript incremental build info
+*.tsbuildinfo

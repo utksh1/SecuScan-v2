@@ -127,7 +127,10 @@ impl TaskManager {
         // shared DB. The claim/release lifecycle (and the stale-claim
         // sweeper) keeps tasks from being lost when a worker dies.
         if self.config.exec_mode == "workers" {
-            tracing::info!("task {} queued for external workers (exec_mode=workers)", task_id);
+            tracing::info!(
+                "task {} queued for external workers (exec_mode=workers)",
+                task_id
+            );
             mgr.cleanup(&task_id).await;
             return;
         }
@@ -228,13 +231,12 @@ impl TaskManager {
 
             // Sprint 2.2 (#25): user-set per-scan soft cap (minutes ->
             // seconds) — ends Completed with partial findings.
-            let max_scan_time_secs: Option<u64> = serde_json::from_str::<serde_json::Value>(
-                &task.options_json,
-            )
-            .ok()
-            .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
-            .filter(|m| (1..=1440).contains(m))
-            .map(|m| (m * 60) as u64);
+            let max_scan_time_secs: Option<u64> =
+                serde_json::from_str::<serde_json::Value>(&task.options_json)
+                    .ok()
+                    .and_then(|o| o.get("max_scan_time_minutes").and_then(|v| v.as_i64()))
+                    .filter(|m| (1..=1440).contains(m))
+                    .map(|m| (m * 60) as u64);
 
             let outcome = execute_task(
                 &manifest,
@@ -317,13 +319,13 @@ impl TaskManager {
             o.findings,
         )
         .await
-            {
-                Ok(ids) => ids,
-                Err(e) => {
-                    tracing::error!("failed to persist findings for task {}: {e}", task.id);
-                    Vec::new()
-                }
-            };
+        {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::error!("failed to persist findings for task {}: {e}", task.id);
+                Vec::new()
+            }
+        };
 
         // v3.0.0 — apply dedup grouping + FP-memory status overrides.
         // Max-Parity Sprint 1.1 fix: rows are attached via the ids
@@ -390,7 +392,6 @@ impl TaskManager {
         // plugin+target; the summary rides the task events and feeds the
         // (previously dead) "diff" notification trigger, which fires only
         // when something actually changed (new or regressed findings).
-        let mut diff_summary: Option<serde_json::Value> = None;
         if task.schedule_id.is_some() && o.status == TaskStatus::Completed {
             match crate::routes::diff::compute_scheduled_diff(&self.pool, task).await {
                 Some((baseline, summary)) => {
@@ -406,17 +407,13 @@ impl TaskManager {
                         summary["improved"].as_i64().unwrap_or(0),
                     );
                     if new_n > 0 || reg_n > 0 {
-                        if let Err(e) = crate::notifications_engine::fire_diff_rules(
-                            &self.pool,
-                            task,
-                            &summary,
-                        )
-                        .await
+                        if let Err(e) =
+                            crate::notifications_engine::fire_diff_rules(&self.pool, task, &summary)
+                                .await
                         {
                             tracing::warn!("diff notification dispatch failed: {e}");
                         }
                     }
-                    diff_summary = Some(summary);
                 }
                 None => {
                     tracing::info!(
@@ -437,9 +434,7 @@ impl TaskManager {
         // Sprint 2.1 (#24): scan-completion callback (push instead of poll).
         // Configured at launch via `report_callback`; delivered with the
         // same HMAC-signing + SSRF guard as notification webhooks.
-        if let Ok(opts) =
-            serde_json::from_str::<serde_json::Value>(&task.options_json)
-        {
+        if let Ok(opts) = serde_json::from_str::<serde_json::Value>(&task.options_json) {
             if let Some(cb) = opts.get("report_callback").filter(|v| !v.is_null()) {
                 let pool = self.pool.clone();
                 let cb = cb.clone();

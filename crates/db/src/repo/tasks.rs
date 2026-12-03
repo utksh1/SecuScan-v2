@@ -239,18 +239,17 @@ pub async fn claim_next(pool: &SqlitePool, worker_id: &str) -> DbResult<Option<T
     };
     sqlx::query("UPDATE tasks SET claimed_by = ?1, claimed_at = ?2 WHERE id = ?3")
         .bind(worker_id)
-        .bind(&now())
+        .bind(now())
         .bind(&task.id)
         .execute(&mut *tx)
         .await?;
     // Re-read inside the transaction — reading on the pool before commit
     // would see the pre-claim snapshot.
-    let updated: Option<TaskRow> = sqlx::query_as::<_, TaskRow>(
-        "SELECT * FROM tasks WHERE id = ?1",
-    )
-    .bind(&task.id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let updated: Option<TaskRow> =
+        sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE id = ?1")
+            .bind(&task.id)
+            .fetch_optional(&mut *tx)
+            .await?;
     tx.commit().await?;
     Ok(updated)
 }
@@ -274,9 +273,8 @@ pub async fn release_stale_claims(
     pool: &SqlitePool,
     heartbeat_timeout_secs: i64,
 ) -> DbResult<Vec<String>> {
-    let cutoff = (chrono::Utc::now()
-        - chrono::Duration::seconds(heartbeat_timeout_secs))
-    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let cutoff = (chrono::Utc::now() - chrono::Duration::seconds(heartbeat_timeout_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     // A dead worker's claims are stale regardless of when the claim was
     // made — the worker can never finish them. The heartbeat is the signal.
     let rows: Vec<String> = sqlx::query_scalar(
@@ -287,12 +285,10 @@ pub async fn release_stale_claims(
     .fetch_all(pool)
     .await?;
     for id in &rows {
-        sqlx::query(
-            "UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = ?1",
-        )
-        .bind(id)
-        .execute(pool)
-        .await?;
+        sqlx::query("UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = ?1")
+            .bind(id)
+            .execute(pool)
+            .await?;
     }
     Ok(rows)
 }

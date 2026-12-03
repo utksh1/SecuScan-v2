@@ -1,0 +1,7 @@
+# Pin the toolchain so local `make verify` and CI lint with the same clippy.
+# A floating "stable" lets a new Rust release break `clippy -D warnings`
+# on an unchanged tree. Bump deliberately, in its own commit.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

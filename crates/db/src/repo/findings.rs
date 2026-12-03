@@ -36,14 +36,13 @@ pub async fn insert_many_with_provenance(
     let mut ids = Vec::with_capacity(findings.len());
     let ts = now();
     for f in findings {
-        let fingerprint =
-            secuscan_core::models::finding_fingerprint(
-                plugin_id,
-                target.as_deref(),
-                f.url.as_deref(),
-                &f.category,
-                &f.title,
-            );
+        let fingerprint = secuscan_core::models::finding_fingerprint(
+            plugin_id,
+            target.as_deref(),
+            f.url.as_deref(),
+            &f.category,
+            &f.title,
+        );
         let id = new_id();
         sqlx::query(
             "INSERT INTO findings (id, task_id, plugin_id, severity, kind, analyst_status, \
@@ -107,8 +106,7 @@ pub struct FindingFilters {
 /// Stable keyset cursor for the severity-ordered findings list.
 pub fn encode_cursor(rank: i64, created_at: &str, id: &str) -> String {
     use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(format!("{rank}|{created_at}|{id}"))
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{rank}|{created_at}|{id}"))
 }
 
 /// Decode a cursor produced by [`encode_cursor`]; None on malformed input.
@@ -411,11 +409,7 @@ pub async fn bulk_update_status(
 /// "override wins over regenerated value"). Deliberately NOT
 /// `analyst_status`: status semantics belong to FP memory (forgetting an
 /// FP must let the next scan report the finding fresh).
-pub async fn inherit_group_triage(
-    pool: &SqlitePool,
-    group_id: &str,
-    new_id: &str,
-) -> DbResult<()> {
+pub async fn inherit_group_triage(pool: &SqlitePool, group_id: &str, new_id: &str) -> DbResult<()> {
     sqlx::query(
         "UPDATE findings SET \
            severity_override = (SELECT severity_override FROM findings WHERE group_id = ?1 AND severity_override IS NOT NULL LIMIT 1), \

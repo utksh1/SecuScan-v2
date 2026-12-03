@@ -69,7 +69,9 @@ impl NativeScanner for NetworkScanner {
         // --- Engine 1: nmap version-based --------------------------------
         if engine_nmap {
             ctx.sink
-                .emit(crate::events::TaskEvent::Info("engine: nmap version scan".into()))
+                .emit(crate::events::TaskEvent::Info(
+                    "engine: nmap version scan".into(),
+                ))
                 .await;
             let args = build_nmap_args(&base, &ports);
             let outcome = run_tool(args.clone(), timeout, ctx).await?;
@@ -148,9 +150,7 @@ async fn run_tool(argv: Vec<String>, timeout: Duration, ctx: &NativeCtx) -> Resu
         ..Default::default()
     };
 
-    let runner = tokio::spawn(async move {
-        crate::runner::run_cli(&argv, opts, &sink).await
-    });
+    let runner = tokio::spawn(async move { crate::runner::run_cli(&argv, opts, &sink).await });
 
     // Forward log lines to the task event stream.
     let log_sink = ctx.sink.clone();
@@ -201,18 +201,19 @@ fn which(binary: &str) -> Result<std::path::PathBuf, std::io::Error> {
 fn build_nmap_args(target: &str, ports: &str) -> Vec<String> {
     let port_args: Vec<String> = if ports == "top-100" {
         vec!["--top-ports".into(), "100".into()]
-    } else if ports.contains('-') {
-        vec!["-p".into(), ports.into()]
     } else {
+        // Single ports, lists and ranges all pass through `-p`.
         vec!["-p".into(), ports.into()]
     };
     vec![
         "nmap".into(),
-        "-sV".into(),          // version detection
-        "--version-intensity".into(), "5".into(),
+        "-sV".into(), // version detection
+        "--version-intensity".into(),
+        "5".into(),
         port_args[0].clone(),
         port_args[1].clone(),
-        "-oN".into(), "-".into(), // stdout output
+        "-oN".into(),
+        "-".into(), // stdout output
         target.into(),
     ]
 }
@@ -224,11 +225,7 @@ fn parse_nmap_findings(output: &str, target: &str) -> Vec<Finding> {
         let l = line.trim();
         // Host line: "Nmap scan report for host (ip)"
         if let Some(rest) = l.strip_prefix("Nmap scan report for ") {
-            current_host = rest
-                .split(" (")
-                .next()
-                .unwrap_or(target)
-                .to_string();
+            current_host = rest.split(" (").next().unwrap_or(target).to_string();
         }
         // Open service: "22/tcp  open  ssh  OpenSSH 8.9"
         if let Some((port_proto, rest)) = l.split_once('/') {
@@ -274,7 +271,8 @@ fn parse_nmap_findings(output: &str, target: &str) -> Vec<Finding> {
                 severity: Severity::High,
                 kind: FindingKind::SuspectedIssue,
                 description: "The nmap version script matched a vulnerability pattern for the \
-                              detected service version.".into(),
+                              detected service version."
+                    .into(),
                 remediation: "Verify against the vendor advisory and patch the service.".into(),
                 proof: l.to_string(),
                 url: None,
@@ -289,15 +287,24 @@ fn parse_nmap_findings(output: &str, target: &str) -> Vec<Finding> {
 
 // --- nuclei ------------------------------------------------------------------
 
-fn build_nuclei_args(target: &str, custom_cves: &[String], kev_only: bool, rps: u32) -> Vec<String> {
+fn build_nuclei_args(
+    target: &str,
+    custom_cves: &[String],
+    kev_only: bool,
+    rps: u32,
+) -> Vec<String> {
     let mut args = vec![
         "nuclei".into(),
-        "-target".into(), target.into(),
-        "-tags".into(), "network,cve".into(),
+        "-target".into(),
+        target.into(),
+        "-tags".into(),
+        "network,cve".into(),
         "-jsonl".into(),
         "-silent".into(),
-        "-rl".into(), rps.to_string(),
-        "-timeout".into(), "10".into(),
+        "-rl".into(),
+        rps.to_string(),
+        "-timeout".into(),
+        "10".into(),
     ];
     if kev_only {
         args.push("-tags".into());
@@ -307,7 +314,13 @@ fn build_nuclei_args(target: &str, custom_cves: &[String], kev_only: bool, rps: 
         // Restrict to the custom-CVE allowlist (max 500, each joined for one -tags).
         let capped: Vec<&String> = custom_cves.iter().take(500).collect();
         args.push("-tags".into());
-        args.push(capped.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(","));
+        args.push(
+            capped
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     }
     args
 }
@@ -368,7 +381,9 @@ fn parse_nuclei_findings(output: &str, _custom_cves: &[String]) -> Vec<Finding> 
                 "is_kev": is_kev,
             }),
             cve,
-            cvss_v3: v.pointer("/info/classification/cvss-score").and_then(|c| c.as_f64()),
+            cvss_v3: v
+                .pointer("/info/classification/cvss-score")
+                .and_then(|c| c.as_f64()),
             cvss_vector: v
                 .pointer("/info/classification/cvss-vector-string")
                 .and_then(|c| c.as_str())
@@ -387,8 +402,10 @@ fn build_testssl_args(target: &str) -> Vec<String> {
     vec![
         "testssl.sh".into(),
         "--quiet".into(),
-        "--color".into(), "0".into(),
-        "--jsonfile-pretty".into(), "-".into(),
+        "--color".into(),
+        "0".into(),
+        "--jsonfile-pretty".into(),
+        "-".into(),
         target.into(),
     ]
 }
@@ -400,7 +417,11 @@ fn parse_testssl_findings(output: &str) -> Vec<Finding> {
             Ok(v) => v,
             Err(_) => continue,
         };
-        let raw_severity = v.get("severity").and_then(|s| s.as_str()).unwrap_or("info").to_uppercase();
+        let raw_severity = v
+            .get("severity")
+            .and_then(|s| s.as_str())
+            .unwrap_or("info")
+            .to_uppercase();
         // testssl emits OK/INFO entries for passed checks — skip them (parity:
         // only problems are reported). An operator can read the raw output for
         // the full pass/fail table.
@@ -419,7 +440,10 @@ fn parse_testssl_findings(output: &str) -> Vec<Finding> {
             continue;
         }
         out.push(Finding {
-            title: format!("testssl: {}", v.get("test-name").and_then(|t| t.as_str()).unwrap_or(id)),
+            title: format!(
+                "testssl: {}",
+                v.get("test-name").and_then(|t| t.as_str()).unwrap_or(id)
+            ),
             category: "TLS".into(),
             severity,
             kind: FindingKind::SuspectedIssue,
@@ -470,7 +494,10 @@ PORT     STATE SERVICE VERSION
     fn nmap_parse_flags_vulnerable_banner() {
         let output = "22/tcp open ssh OpenSSH 7.2 (vulnerable to CVE-2023-38408)";
         let findings = parse_nmap_findings(output, "10.0.0.5");
-        assert!(findings.iter().any(|f| f.severity == Severity::High), "CVE banner flagged");
+        assert!(
+            findings.iter().any(|f| f.severity == Severity::High),
+            "CVE banner flagged"
+        );
     }
 
     #[test]

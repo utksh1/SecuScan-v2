@@ -43,6 +43,8 @@ pub fn router() -> axum::Router<SharedState> {
             "/workspaces/:id/vpn",
             axum::routing::get(get_workspace_vpn).put(attach_vpn_to_workspace),
         )
+        // Distributed execution fleet registry (admin; see DEPLOYMENT.md).
+        .route("/workers", axum::routing::get(list_workers))
 }
 
 // --- Sniper ----------------------------------------------------------------
@@ -431,7 +433,6 @@ async fn attach_vpn_to_workspace(
     repo::vpn::attach_to_workspace(&state.db, &id, req.vpn_profile_id.as_deref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-
 
 async fn list_workers(
     State(state): State<SharedState>,
