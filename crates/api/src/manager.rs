@@ -1,11 +1,12 @@
 //! Task orchestration: spawns executions, records events, fans out SSE.
 
 use crate::config::Config;
+use crate::metrics::{is_sqlite_busy, Metrics};
 use secuscan_core::manifest::PluginManifest;
-use secuscan_core::models::TaskStatus;
+use secuscan_core::models::{redact_secrets, TaskStatus};
 use secuscan_db::models::TaskRow;
 use secuscan_db::repo;
-use secuscan_exec::events::{EventEnvelope, EventSink, TaskEvent};
+use secuscan_exec::events::{event_level, event_type_name, EventEnvelope, EventSink, TaskEvent};
 use secuscan_exec::{execute_task, LimitVerdict, PluginLimiter};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -13,12 +14,14 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// SSE broadcast frame (JSON-encoded `data:` payload with DB id for replay
-/// cursoring).
+/// SSE broadcast frame carrying DB persistence status, per-task monotonic
+/// sequence number, and optional DB row id (only set when `persisted == true`).
 #[derive(Debug, Clone)]
 pub struct SseFrame {
     pub task_id: String,
-    pub id: i64,
+    pub db_id: Option<i64>,
+    pub seq: u64,
+    pub persisted: bool,
     pub ts: String,
     pub payload_json: String,
 }
@@ -43,6 +46,7 @@ pub struct TaskManager {
     pub pool: SqlitePool,
     pub limiter: Arc<PluginLimiter>,
     pub config: Arc<Config>,
+    pub metrics: Arc<Metrics>,
     events_tx: mpsc::Sender<EventEnvelope>,
     broadcast: broadcast::Sender<SseFrame>,
     running: Mutex<HashMap<String, CancellationToken>>,
@@ -69,23 +73,59 @@ impl<'a> FinishOutcome<'a> {
 impl TaskManager {
     /// Build the manager and spawn the event recorder task.
     pub fn start(pool: SqlitePool, config: Arc<Config>) -> Arc<Self> {
+        Self::start_with_metrics(pool, config, Arc::new(Metrics::new()))
+    }
+
+    /// Build the manager with a caller-supplied [`Metrics`] registry.
+    pub fn start_with_metrics(
+        pool: SqlitePool,
+        config: Arc<Config>,
+        metrics: Arc<Metrics>,
+    ) -> Arc<Self> {
         let (events_tx, events_rx) = mpsc::channel::<EventEnvelope>(4096);
         let (broadcast, _) = broadcast::channel::<SseFrame>(1024);
         let mgr = TaskManager {
             pool: pool.clone(),
             limiter: Arc::new(PluginLimiter::new()),
             config: config.clone(),
+            metrics: Arc::clone(&metrics),
             events_tx,
             broadcast: broadcast.clone(),
             running: Mutex::new(HashMap::new()),
             global: tokio::sync::Semaphore::new(config.max_concurrent_tasks.max(1)),
         };
-        tokio::spawn(recorder(events_rx, pool, broadcast));
+        tokio::spawn(recorder(events_rx, pool, broadcast, metrics));
         Arc::new(mgr)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SseFrame> {
         self.broadcast.subscribe()
+    }
+
+    pub fn queue_depth(&self) -> usize {
+        self.events_tx
+            .max_capacity()
+            .saturating_sub(self.events_tx.capacity())
+    }
+
+    pub fn queue_capacity(&self) -> usize {
+        self.events_tx.max_capacity()
+    }
+
+    /// Build an [`EventSink`] wired to this manager's mpsc channel and metrics.
+    pub fn event_sink(&self, task_id: &str) -> EventSink {
+        let metrics_enq = Arc::clone(&self.metrics);
+        let metrics_drop = Arc::clone(&self.metrics);
+        EventSink::new(
+            uuid::Uuid::parse_str(task_id).unwrap_or_else(|_| uuid::Uuid::new_v4()),
+            self.events_tx.clone(),
+        )
+        .with_enqueue_hook(move || {
+            metrics_enq.inc_events_enqueued();
+        })
+        .with_drop_hook(move |info| {
+            metrics_drop.record_event_dropped(info.critical);
+        })
     }
 
     pub async fn is_running(&self, task_id: &str) -> bool {
@@ -114,14 +154,16 @@ impl TaskManager {
         let mgr = Arc::clone(self);
         let task_id = task.id.clone();
         let cancel = CancellationToken::new();
-        self.running
+        if self
+            .running
             .lock()
             .await
-            .insert(task_id.clone(), cancel.clone());
-        let sink = EventSink::new(
-            uuid::Uuid::parse_str(&task_id).unwrap_or_else(|_| uuid::Uuid::new_v4()),
-            self.events_tx.clone(),
-        );
+            .insert(task_id.clone(), cancel.clone())
+            .is_none()
+        {
+            self.metrics.inc_active_tasks();
+        }
+        let sink = self.event_sink(&task_id);
         // Sprint 4 (#34): in `workers` execution mode the API does NOT run
         // the task itself — a secuscan-worker process claims it from the
         // shared DB. The claim/release lifecycle (and the stale-claim
@@ -189,7 +231,13 @@ impl TaskManager {
 
                 if let Err(e) = repo::tasks::mark_running(&mgr.pool, &task.id).await {
                     let err = format!("failed to mark task running: {e}");
-                    tracing::error!("task {} mark_running failed: {e}", task.id);
+                    tracing::error!(
+                        task_id = %task.id,
+                        event_type = "error",
+                        stage = "mark_running",
+                        error = %redact_secrets(&e.to_string()),
+                        "failed to mark task running"
+                    );
                     sink.emit(TaskEvent::Error(err.clone())).await;
                     break 'exec ExecStep::EarlyFail {
                         error: err,
@@ -258,7 +306,7 @@ impl TaskManager {
                     reason,
                     release_hourly,
                 } => {
-                    mgr.finish_task(&task, FinishOutcome::cancelled(reason))
+                    mgr.finish_task(&task, FinishOutcome::cancelled(reason), started.elapsed())
                         .await;
                     if release_hourly {
                         mgr.limiter.release_hourly(&manifest.plugin.id);
@@ -278,6 +326,7 @@ impl TaskManager {
                             status_detail: detail,
                             plugin_version: None,
                         },
+                        started.elapsed(),
                     )
                     .await;
                 }
@@ -308,6 +357,7 @@ impl TaskManager {
                             status_detail,
                             plugin_version,
                         },
+                        started.elapsed(),
                     )
                     .await;
                 }
@@ -319,7 +369,13 @@ impl TaskManager {
         // forever, the cancel token leaks, and live consoles never get a
         // `finished` frame. Supervise the handle and fail the task instead.
         tokio::spawn(recover_if_panicked(body, move |msg| async move {
-            tracing::error!("task {} panicked: {msg}", guard_task.id);
+            tracing::error!(
+                task_id = %guard_task.id,
+                event_type = "finished",
+                stage = "panic_supervisor",
+                error = %redact_secrets(&msg),
+                "task panicked"
+            );
             let err = format!("internal error: scanner crashed ({msg})");
             guard_mgr
                 .finish_task(
@@ -335,6 +391,7 @@ impl TaskManager {
                         status_detail: Some("internal_error"),
                         plugin_version: None,
                     },
+                    std::time::Duration::ZERO,
                 )
                 .await;
             guard_sink
@@ -347,7 +404,13 @@ impl TaskManager {
         }));
     }
 
-    async fn finish_task(&self, task: &TaskRow, o: FinishOutcome<'_>) {
+    async fn finish_task(
+        &self,
+        task: &TaskRow,
+        o: FinishOutcome<'_>,
+        elapsed: std::time::Duration,
+    ) {
+        let db_started = std::time::Instant::now();
         let persist_res = repo::tasks::persist_task_outcome(
             &self.pool,
             &task.id,
@@ -369,13 +432,23 @@ impl TaskManager {
             },
         )
         .await;
+        let db_elapsed = db_started.elapsed();
+        let busy = persist_res.as_ref().err().is_some_and(is_sqlite_busy);
+        self.metrics.record_db_write(db_elapsed, busy);
 
         let persisted_ok = match persist_res {
             Ok(_) => true,
             Err(e) => {
-                tracing::error!("failed to persist outcome for task {}: {e}", task.id);
+                tracing::error!(
+                    task_id = %task.id,
+                    event_type = "finished",
+                    stage = "finish_task",
+                    error = %redact_secrets(&e.to_string()),
+                    "failed to persist task outcome"
+                );
                 let persist_err = format!("failed to persist task outcome: {e}");
-                if let Err(e2) = repo::tasks::finish(
+                let fallback_started = std::time::Instant::now();
+                let fallback_res = repo::tasks::finish(
                     &self.pool,
                     &task.id,
                     repo::tasks::FinishTask {
@@ -388,16 +461,29 @@ impl TaskManager {
                         status_detail: Some("persistence_failed"),
                     },
                 )
-                .await
-                {
+                .await;
+                let fallback_busy = fallback_res.as_ref().err().is_some_and(is_sqlite_busy);
+                self.metrics
+                    .record_db_write(fallback_started.elapsed(), fallback_busy);
+                if let Err(e2) = fallback_res {
                     tracing::error!(
-                        "failed to mark task {} failed after persistence error: {e2}",
-                        task.id
+                        task_id = %task.id,
+                        event_type = "finished",
+                        stage = "finish_task_fallback",
+                        error = %redact_secrets(&e2.to_string()),
+                        "failed to mark task failed after persistence error"
                     );
                 }
                 false
             }
         };
+
+        let final_status = if persisted_ok {
+            o.status
+        } else {
+            TaskStatus::Failed
+        };
+        self.metrics.record_task_finished(final_status, elapsed);
 
         if persisted_ok {
             // v2.6.0 — auto-aggregate findings into the Attack Surface inventory.
@@ -426,7 +512,9 @@ impl TaskManager {
     }
 
     async fn cleanup(&self, task_id: &str) {
-        self.running.lock().await.remove(task_id);
+        if self.running.lock().await.remove(task_id).is_some() {
+            self.metrics.dec_active_tasks();
+        }
     }
 }
 
@@ -513,80 +601,223 @@ pub fn spawn_post_commit_effects(
     });
 }
 
-/// Hard cap on persisted events per task; beyond this, log lines are only
-/// broadcast live (not stored) so a chatty tool cannot bloat the database.
-const MAX_PERSISTED_EVENTS_PER_TASK: usize = 10_000;
+#[derive(Default)]
+struct TaskPersistState {
+    count: usize,
+    truncated_emitted: bool,
+}
 
-/// Recorder: persists every envelope (subject to the per-task cap), then
-/// broadcasts an SSE frame carrying the DB row id (so live subscribers and
-/// DB replay can be de-duplicated). Events beyond the cap are broadcast
-/// with a synthetic id above any DB id but never persisted.
+/// Recorder: persists every envelope (subject to `MAX_PERSISTED_EVENTS_PER_TASK`,
+/// reserving room for a `history_truncated` marker and the terminal `finished`
+/// row), then broadcasts an SSE frame carrying DB persistence metadata + seq.
 async fn recorder(
+    rx: mpsc::Receiver<EventEnvelope>,
+    pool: SqlitePool,
+    broadcast: broadcast::Sender<SseFrame>,
+    metrics: Arc<Metrics>,
+) {
+    recorder_with_cap(
+        rx,
+        pool,
+        broadcast,
+        metrics,
+        repo::misc::MAX_PERSISTED_EVENTS_PER_TASK,
+    )
+    .await;
+}
+
+async fn recorder_with_cap(
     mut rx: mpsc::Receiver<EventEnvelope>,
     pool: SqlitePool,
     broadcast: broadcast::Sender<SseFrame>,
+    metrics: Arc<Metrics>,
+    cap: usize,
 ) {
-    let mut persisted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut synthetic_id: i64 = i64::MAX / 2;
+    let mut persisted: std::collections::HashMap<String, TaskPersistState> =
+        std::collections::HashMap::new();
+    let normal_cap = cap.saturating_sub(2);
+
     while let Some(env) = rx.recv().await {
         let payload_json = serde_json::to_string(&env.event).unwrap_or_else(|_| "{}".into());
         let level = event_level(&env.event);
+        let event_type = event_type_name(&env.event);
         let task_key = env.task_id.to_string();
 
-        // A finished event is always the last one for a task — drop the
-        // counter so the map cannot grow without bound.
-        if level == "finished" {
-            persisted.remove(&task_key);
-        }
-        let count = persisted.entry(task_key.clone()).or_insert(0);
-        if *count < MAX_PERSISTED_EVENTS_PER_TASK {
-            let res = sqlx::query(
-                "INSERT INTO task_events (task_id, ts, level, payload_json) VALUES (?1, ?2, ?3, ?4)",
+        if matches!(env.event, TaskEvent::Finished { .. }) {
+            let start = std::time::Instant::now();
+            let res = repo::misc::insert_event_seq(
+                &pool,
+                &repo::misc::NewTaskEventSeq {
+                    task_id: &task_key,
+                    ts: &env.ts,
+                    level,
+                    payload_json: &payload_json,
+                    seq: Some(env.seq as i64),
+                },
             )
-            .bind(&task_key)
-            .bind(&env.ts)
-            .bind(level)
-            .bind(&payload_json)
-            .execute(&pool)
             .await;
-            *count += 1;
+            let elapsed = start.elapsed();
             match res {
-                Ok(r) => {
-                    let id = r.last_insert_rowid();
+                Ok(id) => {
+                    metrics.record_event_persisted(1, elapsed);
                     let _ = broadcast.send(SseFrame {
-                        task_id: task_key,
-                        id,
+                        task_id: task_key.clone(),
+                        db_id: Some(id),
+                        seq: env.seq,
+                        persisted: true,
                         ts: env.ts,
                         payload_json,
                     });
                 }
                 Err(e) => {
-                    tracing::error!("event persist failed: {e}");
+                    metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+                    tracing::error!(
+                        task_id = %task_key,
+                        seq = env.seq,
+                        event_type,
+                        stage = "persist",
+                        error = %redact_secrets(&e.to_string()),
+                        "failed to persist finished task event; broadcasting live-only"
+                    );
+                    let _ = broadcast.send(SseFrame {
+                        task_id: task_key.clone(),
+                        db_id: None,
+                        seq: env.seq,
+                        persisted: false,
+                        ts: env.ts,
+                        payload_json,
+                    });
+                }
+            }
+            // Drop per-task tracking AFTER handling Finished so the map stays bounded.
+            persisted.remove(&task_key);
+            continue;
+        }
+
+        let state = persisted.entry(task_key.clone()).or_default();
+        if state.count < normal_cap {
+            let start = std::time::Instant::now();
+            let res = repo::misc::insert_event_seq(
+                &pool,
+                &repo::misc::NewTaskEventSeq {
+                    task_id: &task_key,
+                    ts: &env.ts,
+                    level,
+                    payload_json: &payload_json,
+                    seq: Some(env.seq as i64),
+                },
+            )
+            .await;
+            let elapsed = start.elapsed();
+            match res {
+                Ok(id) => {
+                    state.count += 1;
+                    metrics.record_event_persisted(1, elapsed);
+                    let _ = broadcast.send(SseFrame {
+                        task_id: task_key,
+                        db_id: Some(id),
+                        seq: env.seq,
+                        persisted: true,
+                        ts: env.ts,
+                        payload_json,
+                    });
+                }
+                Err(e) => {
+                    metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+                    tracing::error!(
+                        task_id = %task_key,
+                        seq = env.seq,
+                        event_type,
+                        stage = "persist",
+                        error = %redact_secrets(&e.to_string()),
+                        "failed to persist task event; broadcasting live-only"
+                    );
+                    let _ = broadcast.send(SseFrame {
+                        task_id: task_key,
+                        db_id: None,
+                        seq: env.seq,
+                        persisted: false,
+                        ts: env.ts,
+                        payload_json,
+                    });
                 }
             }
         } else {
-            // Cap reached: broadcast only, with a synthetic always-increasing
-            // id so live dedup logic still works.
-            synthetic_id += 1;
+            if !state.truncated_emitted {
+                state.truncated_emitted = true;
+                metrics.inc_truncated_tasks();
+                let trunc_event = TaskEvent::HistoryTruncated {
+                    cap,
+                    persisted_count: state.count,
+                };
+                let trunc_ts = secuscan_core::models::now_iso();
+                let trunc_level = event_level(&trunc_event);
+                let trunc_payload =
+                    serde_json::to_string(&trunc_event).unwrap_or_else(|_| "{}".into());
+                tracing::warn!(
+                    task_id = %task_key,
+                    event_type = "history_truncated",
+                    stage = "persist",
+                    cap,
+                    persisted_count = state.count,
+                    reason = "persisted_event_cap_reached",
+                    "persisted event cap reached; truncating persisted history"
+                );
+                let start = std::time::Instant::now();
+                let res = repo::misc::insert_event_seq(
+                    &pool,
+                    &repo::misc::NewTaskEventSeq {
+                        task_id: &task_key,
+                        ts: &trunc_ts,
+                        level: trunc_level,
+                        payload_json: &trunc_payload,
+                        seq: None,
+                    },
+                )
+                .await;
+                let elapsed = start.elapsed();
+                match res {
+                    Ok(trunc_id) => {
+                        metrics.record_event_persisted(1, elapsed);
+                        let _ = broadcast.send(SseFrame {
+                            task_id: task_key.clone(),
+                            db_id: Some(trunc_id),
+                            seq: 0,
+                            persisted: true,
+                            ts: trunc_ts,
+                            payload_json: trunc_payload,
+                        });
+                    }
+                    Err(e) => {
+                        metrics.record_event_persist_error(is_sqlite_busy(&e), elapsed);
+                        tracing::error!(
+                            task_id = %task_key,
+                            event_type = "history_truncated",
+                            stage = "persist",
+                            error = %redact_secrets(&e.to_string()),
+                            "failed to persist history_truncated marker"
+                        );
+                        let _ = broadcast.send(SseFrame {
+                            task_id: task_key.clone(),
+                            db_id: None,
+                            seq: 0,
+                            persisted: false,
+                            ts: trunc_ts,
+                            payload_json: trunc_payload,
+                        });
+                    }
+                }
+            }
+            // Cap reached: broadcast live-only without DB cursor id.
             let _ = broadcast.send(SseFrame {
                 task_id: task_key,
-                id: synthetic_id,
+                db_id: None,
+                seq: env.seq,
+                persisted: false,
                 ts: env.ts,
                 payload_json,
             });
         }
-    }
-}
-
-fn event_level(e: &TaskEvent) -> &'static str {
-    match e {
-        TaskEvent::Phase(_) => "phase",
-        TaskEvent::LogLine { .. } => "log",
-        TaskEvent::Info(_) => "info",
-        TaskEvent::Warn(_) => "warn",
-        TaskEvent::Error(_) => "error",
-        TaskEvent::Progress { .. } => "progress",
-        TaskEvent::Finished { .. } => "finished",
     }
 }
 
@@ -755,6 +986,7 @@ mod manager_tests {
                 status_detail: None,
                 plugin_version: Some("1.0.0"),
             },
+            std::time::Duration::from_millis(5),
         )
         .await;
 
@@ -912,5 +1144,133 @@ max_per_hour = 0
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(mgr.global.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn recorder_enforces_cap_and_live_fallback_on_db_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path(), plugins_dir.path());
+        let pool = secuscan_db::open(&config.db_url).await.unwrap();
+        let user = repo::users::create(&pool, "rec@test.local", "Rec", "h", "scanner")
+            .await
+            .unwrap();
+        let task = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "sevtest",
+                plugin_name: "SevTest",
+                target: Some("rec.example.test"),
+                inputs_json: "{}",
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel(64);
+        let (btx, mut brx) = broadcast::channel(64);
+        let metrics = Arc::new(Metrics::new());
+        let rec = tokio::spawn(recorder_with_cap(
+            rx,
+            pool.clone(),
+            btx,
+            Arc::clone(&metrics),
+            5,
+        ));
+
+        let task_uuid = uuid::Uuid::parse_str(&task.id).unwrap();
+        let sink = EventSink::new(task_uuid, tx);
+        sink.emit(TaskEvent::Phase(secuscan_core::models::Phase::Running))
+            .await;
+        for i in 0..4 {
+            sink.emit(TaskEvent::LogLine {
+                stream: secuscan_exec::StreamKind::Stdout,
+                line: format!("line {i}"),
+            })
+            .await;
+        }
+        sink.emit(TaskEvent::Finished {
+            status: TaskStatus::Completed,
+            exit_code: Some(0),
+        })
+        .await;
+        drop(sink);
+        rec.await.unwrap();
+
+        let rows = repo::misc::list_events(&pool, &task.id, 0, 100)
+            .await
+            .unwrap();
+        // cap=5 -> 3 normal + 1 history_truncated + 1 finished = 5 rows
+        assert_eq!(rows.len(), 5, "rows: {rows:?}");
+        assert_eq!(rows[0].level, "phase");
+        assert_eq!(rows[1].level, "log");
+        assert_eq!(rows[2].level, "log");
+        assert_eq!(rows[3].level, "truncated");
+        assert_eq!(rows[3].seq, None);
+        assert_eq!(rows[4].level, "finished");
+        assert_eq!(rows[4].seq, Some(6));
+
+        let mut frames = Vec::new();
+        while let Ok(f) = brx.try_recv() {
+            frames.push(f);
+        }
+        // Broadcast sees 3 normal + 1 truncated + 2 post-cap live-only + 1 finished = 7 frames
+        assert_eq!(frames.len(), 7, "frames: {frames:?}");
+        assert!(frames[3].persisted && frames[3].db_id.is_some());
+        assert!(!frames[4].persisted && frames[4].db_id.is_none() && frames[4].seq == 4);
+        assert!(!frames[5].persisted && frames[5].db_id.is_none() && frames[5].seq == 5);
+        assert!(frames[6].persisted && frames[6].db_id.is_some() && frames[6].seq == 6);
+
+        let snap = metrics.snapshot(0, 4096, 5, 4);
+        assert_eq!(snap.events.truncated_tasks_total, 1);
+        assert_eq!(snap.events.persisted_total, 5);
+
+        // Now verify DB write failure still broadcasts live-only without cursor id.
+        sqlx::query(
+            "CREATE TRIGGER fail_task_events_insert
+             BEFORE INSERT ON task_events
+             FOR EACH ROW
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated event insert failure');
+             END;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (tx2, rx2) = mpsc::channel(16);
+        let (btx2, mut brx2) = broadcast::channel(16);
+        let metrics2 = Arc::new(Metrics::new());
+        let rec2 = tokio::spawn(recorder_with_cap(
+            rx2,
+            pool.clone(),
+            btx2,
+            Arc::clone(&metrics2),
+            10,
+        ));
+        let sink2 = EventSink::new(task_uuid, tx2);
+        sink2.emit(TaskEvent::Info("still live".into())).await;
+        drop(sink2);
+        rec2.await.unwrap();
+
+        let live = brx2.try_recv().unwrap();
+        assert!(!live.persisted);
+        assert!(live.db_id.is_none());
+        assert_eq!(live.seq, 1);
+        assert_eq!(
+            metrics2
+                .snapshot(0, 4096, 5, 4)
+                .events
+                .persistence_errors_total,
+            1
+        );
     }
 }

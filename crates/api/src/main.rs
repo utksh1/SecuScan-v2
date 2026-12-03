@@ -106,6 +106,7 @@ async fn main() {
     );
 
     let tasks = secuscan_api::manager::TaskManager::start(db.clone(), config.clone());
+    let metrics = tasks.metrics.clone();
 
     // v3.0.0 — register the DB pool with the native scanner runtime so
     // OOB-handler-creating scanners (http_request_logger, xss_exploiter)
@@ -146,6 +147,7 @@ async fn main() {
         config: config.clone(),
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
         tasks,
+        metrics,
     });
 
     // Sprint 4 (#34): the stale-claim sweep used to run only at startup, so

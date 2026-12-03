@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use crate::manager::TaskManager;
+use crate::metrics::Metrics;
 use secuscan_core::PluginRegistry;
 use sqlx::SqlitePool;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub registry: Arc<RwLock<PluginRegistry>>,
     pub tasks: Arc<TaskManager>,
+    pub metrics: Arc<Metrics>,
     /// Per-identity API rate limiter (Max-Parity Sprint 1.3, task 3.7).
     pub rate_limiter: crate::rate_limit::RateLimiter,
     /// Per-instance login brute-force limiter (per-IP + per-email).

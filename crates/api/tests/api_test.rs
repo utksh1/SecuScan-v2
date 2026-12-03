@@ -274,6 +274,7 @@ max_per_hour = 0
     let registry = PluginRegistry::load_dir(&config.plugins_dir);
     assert!(registry.issues().is_empty(), "{:?}", registry.issues());
     let tasks = secuscan_api::manager::TaskManager::start(db.clone(), config.clone());
+    let metrics = tasks.metrics.clone();
     let state = Arc::new(AppState {
         rate_limiter,
         login_limiter: Default::default(),
@@ -281,6 +282,7 @@ max_per_hour = 0
         config: config.clone(),
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
         tasks,
+        metrics,
     });
 
     let app: Router = secuscan_api::build_app(state.clone());

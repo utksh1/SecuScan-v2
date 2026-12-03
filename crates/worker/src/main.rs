@@ -207,32 +207,17 @@ async fn run_task_in_dir(
         return;
     };
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<secuscan_exec::EventEnvelope>(4096);
+    let (tx, rx) = tokio::sync::mpsc::channel::<secuscan_exec::EventEnvelope>(4096);
     let task_uuid = uuid::Uuid::parse_str(&task.id).unwrap_or_else(|_| uuid::Uuid::new_v4());
     let sink = secuscan_exec::EventSink::new(task_uuid, tx);
-    // Persist events exactly like the API's recorder (task_events table).
+    // Persist events with the exact same cap, level mapping, and seq contract
+    // as the API's recorder.
     let rec_pool = pool.clone();
-    let recorder = tokio::spawn(async move {
-        while let Some(env) = rx.recv().await {
-            let level = match &env.event {
-                secuscan_exec::TaskEvent::Error(_) => "error",
-                secuscan_exec::TaskEvent::Warn(_) => "warn",
-                _ => "info",
-            };
-            if let Err(e) = sqlx::query(
-                "INSERT INTO task_events (task_id, ts, level, payload_json) VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(env.task_id.to_string())
-            .bind(&env.ts)
-            .bind(level)
-            .bind(serde_json::to_string(&env.event).unwrap_or_default())
-            .execute(&rec_pool)
-            .await
-            {
-                tracing::warn!("worker event persist failed: {e}");
-            }
-        }
-    });
+    let recorder = tokio::spawn(record_worker_events_with_cap(
+        rx,
+        rec_pool,
+        repo::misc::MAX_PERSISTED_EVENTS_PER_TASK,
+    ));
 
     // An attached auth profile must resolve, exactly as in the API's
     // manager: silently scanning unauthenticated would produce misleading
@@ -375,7 +360,13 @@ async fn run_task_in_dir(
             );
         }
         Err(e) => {
-            tracing::error!("failed to persist outcome for task {}: {e}", task.id);
+            tracing::error!(
+                task_id = %task.id,
+                event_type = "finished",
+                stage = "finish_task",
+                error = %secuscan_core::models::redact_secrets(&e.to_string()),
+                "failed to persist outcome for task"
+            );
             let persist_err = format!("failed to persist task outcome: {e}");
             match repo::tasks::finish_claimed(
                 &pool,
@@ -403,14 +394,18 @@ async fn run_task_in_dir(
                 }
                 Ok(false) => {
                     tracing::warn!(
-                        "task {} lost claim while recording persistence failure",
-                        task.id
+                        task_id = %task.id,
+                        stage = "finish_task_fallback",
+                        "task lost claim while recording persistence failure"
                     );
                 }
                 Err(e2) => {
                     tracing::error!(
-                        "failed to mark task {} failed after persistence error: {e2}",
-                        task.id
+                        task_id = %task.id,
+                        event_type = "finished",
+                        stage = "finish_task_fallback",
+                        error = %secuscan_core::models::redact_secrets(&e2.to_string()),
+                        "failed to mark task failed after persistence error"
                     );
                 }
             }
@@ -425,6 +420,115 @@ async fn run_task_in_dir(
         outcome.findings.len(),
         started.elapsed()
     );
+}
+
+async fn record_worker_events_with_cap(
+    mut rx: tokio::sync::mpsc::Receiver<secuscan_exec::EventEnvelope>,
+    rec_pool: sqlx::SqlitePool,
+    cap: usize,
+) {
+    let normal_cap = cap.saturating_sub(2);
+    let mut persisted_count: usize = 0;
+    let mut truncated_emitted = false;
+
+    while let Some(env) = rx.recv().await {
+        let task_key = env.task_id.to_string();
+        let level = secuscan_exec::events::event_level(&env.event);
+        let event_type = secuscan_exec::events::event_type_name(&env.event);
+        let payload_json = serde_json::to_string(&env.event).unwrap_or_else(|_| "{}".into());
+
+        if matches!(env.event, secuscan_exec::TaskEvent::Finished { .. }) {
+            if let Err(e) = repo::misc::insert_event_seq(
+                &rec_pool,
+                &repo::misc::NewTaskEventSeq {
+                    task_id: &task_key,
+                    ts: &env.ts,
+                    level,
+                    payload_json: &payload_json,
+                    seq: Some(env.seq as i64),
+                },
+            )
+            .await
+            {
+                tracing::error!(
+                    task_id = %task_key,
+                    seq = env.seq,
+                    event_type,
+                    stage = "persist",
+                    error = %secuscan_core::models::redact_secrets(&e.to_string()),
+                    "worker failed to persist finished task event"
+                );
+            }
+            continue;
+        }
+
+        if persisted_count < normal_cap {
+            match repo::misc::insert_event_seq(
+                &rec_pool,
+                &repo::misc::NewTaskEventSeq {
+                    task_id: &task_key,
+                    ts: &env.ts,
+                    level,
+                    payload_json: &payload_json,
+                    seq: Some(env.seq as i64),
+                },
+            )
+            .await
+            {
+                Ok(_) => {
+                    persisted_count += 1;
+                }
+                Err(e) => {
+                    tracing::error!(
+                        task_id = %task_key,
+                        seq = env.seq,
+                        event_type,
+                        stage = "persist",
+                        error = %secuscan_core::models::redact_secrets(&e.to_string()),
+                        "worker failed to persist task event"
+                    );
+                }
+            }
+        } else if !truncated_emitted {
+            truncated_emitted = true;
+            let trunc_event = secuscan_exec::TaskEvent::HistoryTruncated {
+                cap,
+                persisted_count,
+            };
+            let trunc_ts = secuscan_core::models::now_iso();
+            let trunc_level = secuscan_exec::events::event_level(&trunc_event);
+            let trunc_payload = serde_json::to_string(&trunc_event).unwrap_or_else(|_| "{}".into());
+            tracing::warn!(
+                task_id = %task_key,
+                event_type = "history_truncated",
+                stage = "persist",
+                cap,
+                persisted_count,
+                reason = "persisted_event_cap_reached",
+                "worker persisted event cap reached; truncating persisted history"
+            );
+            if let Err(e) = repo::misc::insert_event_seq(
+                &rec_pool,
+                &repo::misc::NewTaskEventSeq {
+                    task_id: &task_key,
+                    ts: &trunc_ts,
+                    level: trunc_level,
+                    payload_json: &trunc_payload,
+                    seq: None,
+                },
+            )
+            .await
+            {
+                tracing::error!(
+                    task_id = %task_key,
+                    event_type = "history_truncated",
+                    stage = "persist",
+                    error = %secuscan_core::models::redact_secrets(&e.to_string()),
+                    "worker failed to persist history_truncated marker"
+                );
+            }
+        }
+    }
 }
 
 async fn finish_worker_bookkeeping(pool: &sqlx::SqlitePool, worker_id: &str, _task_id: &str) {
@@ -1010,5 +1114,75 @@ max_per_hour = 0
         let workers = repo::misc::list_workers(&pool).await.unwrap();
         let w1 = workers.iter().find(|w| w.id == "w1").unwrap();
         assert_eq!(w1.claimed_count, 0);
+    }
+
+    #[tokio::test]
+    async fn worker_recorder_enforces_cap_preserves_levels_and_always_persists_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_url = format!("sqlite://{}/wcap.db?mode=rwc", dir.path().display());
+        let pool = secuscan_db::open(&db_url).await.unwrap();
+        let user = repo::users::create(&pool, "wc@test.local", "WC", "h", "scanner")
+            .await
+            .unwrap();
+        let task = repo::tasks::create(
+            &pool,
+            repo::tasks::NewTask {
+                user_id: &user.id,
+                plugin_id: "sevtest",
+                plugin_name: "SevTest",
+                target: Some("wc.example.test"),
+                inputs_json: "{}",
+                options_json: "{}",
+                workflow_run_id: None,
+                workspace_id: None,
+                schedule_id: None,
+                auth_profile_id: None,
+                oob_marker: None,
+                vpn_profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let task_uuid = uuid::Uuid::parse_str(&task.id).unwrap();
+        let sink = secuscan_exec::EventSink::new(task_uuid, tx);
+        let rec = tokio::spawn(record_worker_events_with_cap(rx, pool.clone(), 5));
+
+        sink.emit(secuscan_exec::TaskEvent::Phase(
+            secuscan_core::models::Phase::Running,
+        ))
+        .await;
+        for i in 0..5 {
+            sink.emit(secuscan_exec::TaskEvent::LogLine {
+                stream: secuscan_exec::StreamKind::Stdout,
+                line: format!("line {i}"),
+            })
+            .await;
+        }
+        sink.emit(secuscan_exec::TaskEvent::Finished {
+            status: TaskStatus::Completed,
+            exit_code: Some(0),
+        })
+        .await;
+        drop(sink);
+        rec.await.unwrap();
+
+        let rows = repo::misc::list_events(&pool, &task.id, 0, 100)
+            .await
+            .unwrap();
+        // cap=5 -> 3 normal + 1 history_truncated + 1 finished = 5
+        assert_eq!(rows.len(), 5, "rows: {rows:?}");
+        assert_eq!(rows[0].level, "phase");
+        assert_eq!(rows[0].seq, Some(1));
+        assert_eq!(rows[1].level, "log");
+        assert_eq!(rows[1].seq, Some(2));
+        assert_eq!(rows[2].level, "log");
+        assert_eq!(rows[2].seq, Some(3));
+        assert_eq!(rows[3].level, "truncated");
+        assert_eq!(rows[3].seq, None);
+        assert!(rows[3].payload_json.contains("history_truncated"));
+        assert_eq!(rows[4].level, "finished");
+        assert_eq!(rows[4].seq, Some(7));
     }
 }
