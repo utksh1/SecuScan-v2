@@ -84,7 +84,6 @@ async fn insert_payload(
     let mut content = redact_value(&raw_content);
     let mut encoded = serde_json::to_string(&content)
         .map_err(|e| DbError::Invalid(format!("evidence serialization failed: {e}")))?;
-    encoded = redact_secrets(&encoded);
     if encoded.len() > MAX_EVIDENCE_BYTES {
         let mut end = MAX_EVIDENCE_BYTES;
         while !encoded.is_char_boundary(end) {
@@ -162,31 +161,37 @@ mod tests {
         let finding = Finding {
             metadata: json!({
                 "request": { "method": "GET", "url": "https://example.test", "authorization": "Bearer secret-token" },
-                "response": { "status": 200, "body_excerpt": "safe response" }
+                "response": { "status": 200, "body_excerpt": "safe response" },
+                "screenshot": { "base64": "cG5n" },
+                "command_output": "password=private-value"
             }),
             ..Finding::default()
         };
-        let mut tx = db.begin().await.unwrap();
-        let finding_id = "finding-evidence-test";
-        sqlx::query("INSERT INTO findings (id, task_id, plugin_id, severity, kind, category, title, metadata_json, created_at) VALUES (?1, ?2, 'website-scanner', 'low', 'observation', 'Web', 'test', '{}', ?3)")
-            .bind(finding_id)
-            .bind(&task.id)
-            .bind(now())
-            .execute(&mut *tx)
+        let ids = crate::repo::findings::insert_many(&db, &task.id, "website-scanner", &[finding])
             .await
             .unwrap();
-        insert_for_finding(&mut tx, finding_id, &finding)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
+        let finding_id = &ids[0];
         let rows = list_for_finding(&db, finding_id).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].evidence_type, "http_pair");
+        assert_eq!(rows.len(), 3);
+        let http = rows
+            .iter()
+            .find(|row| row.evidence_type == "http_pair")
+            .unwrap();
+        let screenshot = rows
+            .iter()
+            .find(|row| row.evidence_type == "screenshot")
+            .unwrap();
+        let command = rows
+            .iter()
+            .find(|row| row.evidence_type == "command_output")
+            .unwrap();
         assert!(
-            rows[0].content_json.contains("[REDACTED]"),
+            http.content_json.contains("[REDACTED]"),
             "evidence was not redacted: {}",
-            rows[0].content_json
+            http.content_json
         );
-        assert_eq!(rows[0].content_sha256, sha256_hex(&rows[0].content_json));
+        assert_eq!(http.content_sha256, sha256_hex(&http.content_json));
+        assert!(screenshot.content_json.contains("cG5n"));
+        assert!(!command.content_json.contains("private-value"));
     }
 }
