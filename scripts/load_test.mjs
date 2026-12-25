@@ -18,6 +18,16 @@ const concurrency = Number(get("--concurrency") ?? 20);
 const total = Number(get("--tasks") ?? 100);
 const timeoutMs = Number(get("--timeout-ms") ?? 180_000);
 const outputPath = get("--output");
+const pluginId = get("--plugin") ?? "port-scanner";
+const inputArg = get("--inputs");
+let inputTemplate = {};
+try {
+  inputTemplate = inputArg ? JSON.parse(inputArg) : {};
+  if (!inputTemplate || Array.isArray(inputTemplate) || typeof inputTemplate !== "object") throw new Error("inputs must be a JSON object");
+} catch (error) {
+  console.error(`invalid --inputs JSON: ${error instanceof Error ? error.message : error}`);
+  process.exit(2);
+}
 
 if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 1000 ||
     !Number.isSafeInteger(total) || total < 1 || total > 10000 ||
@@ -28,7 +38,15 @@ if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 1000 
 
 let launched = 0, completed = 0, failed = 0;
 const latencies = [];
+const failureReasons = {};
 const t0 = Date.now();
+
+function recordFailure(reason, startedAt) {
+  failed++;
+  const key = String(reason).replace(/\s+/g, " ").slice(0, 240);
+  failureReasons[key] = (failureReasons[key] ?? 0) + 1;
+  latencies.push(Date.now() - startedAt);
+}
 
 async function login() {
   const r = await fetch(`${server}/api/v1/auth/login`, {
@@ -58,14 +76,20 @@ async function runOne(i) {
       headers,
       signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
-        plugin_id: "port-scanner",
-        inputs: { target: "127.0.0.1", ports: String(34000 + (i % 200)) },
+        plugin_id: pluginId,
+        inputs: {
+          target: "127.0.0.1",
+          ...inputTemplate,
+          ...(pluginId === "port-scanner" && inputTemplate.ports == null
+            ? { ports: String(34000 + (i % 200)) }
+            : {}),
+        },
         consent_granted: true,
       }),
     });
     if (!r.ok) {
-      failed++;
-      latencies.push(Date.now() - t);
+      const detail = (await r.text()).slice(0, 160);
+      recordFailure(`task create HTTP ${r.status}${detail ? `: ${detail}` : ""}`, t);
       return;
     }
     const { id } = await r.json();
@@ -82,14 +106,13 @@ async function runOne(i) {
       const v = await tr.json();
       if (["completed", "failed", "cancelled"].includes(v.status)) {
         if (v.status === "completed") completed++;
-        else failed++;
-        latencies.push(Date.now() - t);
+        else recordFailure(`task ${v.status}${v.status_detail ? ` (${v.status_detail})` : ""}${v.error ? `: ${v.error}` : ""}`, t);
+        if (v.status === "completed") latencies.push(Date.now() - t);
         return;
       }
     }
   } catch (error) {
-    failed++;
-    latencies.push(Date.now() - t);
+    recordFailure(error instanceof Error ? error.message : error, t);
     if (failed <= 5) console.error(`scan ${i} failed: ${error instanceof Error ? error.message : error}`);
   }
 }
@@ -111,6 +134,7 @@ const result = {
   observed: completed + failed,
   latency_p50_ms: p50,
   latency_p95_ms: p95,
+  failure_reasons: failureReasons,
 };
 const json = JSON.stringify(result, null, 2);
 console.log(json);

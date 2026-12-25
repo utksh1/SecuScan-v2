@@ -26,6 +26,14 @@ const messages: Record<Locale, Record<string, string>> = {
   },
 }
 
+export function missingTranslationKeys(locale: Locale): string[] {
+  return Object.keys(messages.en).filter((key) => !messages[locale][key]?.trim())
+}
+
+export function translate(key: string, locale: Locale = getLocale()): string {
+  return messages[locale][key] ?? messages.en[key] ?? key
+}
+
 export function getLocale(): Locale {
   if (typeof localStorage === 'undefined') return 'en'
   return localStorage.getItem(STORAGE_KEY) === 'es' ? 'es' : 'en'
@@ -46,6 +54,6 @@ export function useI18n() {
   return {
     locale,
     setLocale,
-    t: (key: string) => messages[locale][key] ?? messages.en[key] ?? key,
+    t: (key: string) => translate(key, locale),
   }
 }
