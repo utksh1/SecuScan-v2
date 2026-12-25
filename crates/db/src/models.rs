@@ -257,6 +257,9 @@ pub struct DashboardSummary {
 pub struct ReportJobRow {
     pub id: String,
     pub task_id: String,
+    /// JSON array of source task IDs; the first task remains `task_id` for
+    /// backward-compatible list/download authorization and UI links.
+    pub task_ids_json: String,
     pub user_id: String,
     pub format: String,
     /// Minimum-severity threshold; NULL = include everything.

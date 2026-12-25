@@ -65,6 +65,15 @@ pub fn list_tools(req: JsonRpcRequest) -> JsonRpcResponse {
             }
         })),
         tool("list_reports", "List recent report jobs", json!({})),
+        tool("create_report", "Queue a combined report for one or more scans", json!({
+            "type": "object",
+            "properties": {
+                "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 100 },
+                "format": { "type": "string", "enum": ["md", "json", "csv", "html", "sarif", "pdf", "docx", "xlsx"] },
+                "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] }
+            },
+            "required": ["task_ids", "format"]
+        })),
         tool("get_sniper_run", "Get a Sniper run by id", json!({
             "type": "object",
             "properties": { "id": { "type": "string" } },
@@ -122,7 +131,7 @@ pub fn list_tools(req: JsonRpcRequest) -> JsonRpcResponse {
 fn tool(name: &str, description: &str, schema: Value) -> Value {
     let (read_only, destructive) = match name {
         // Launchers change server state (spawn scans, burn approvals).
-        "start_scan" | "start_people_hunter" | "run_robot" => (false, true),
+        "start_scan" | "start_people_hunter" | "run_robot" | "create_report" => (false, false),
         // Deletion is destructive. Note start_scan is BOTH: it is a state
         // change (not read-only) whose destructiveHint lets clients gate it.
         "delete_task" => (false, true),
@@ -548,6 +557,13 @@ async fn dispatch_call(client: &SecuScanClient, name: &str, args: Value) -> Resu
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?)
         }
+        "create_report" => {
+            let v = client
+                .post("/api/v1/reports", args)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?)
+        }
         "get_sniper_run" => {
             let id = args
                 .get("id")
@@ -613,10 +629,17 @@ mod tests {
             "triage_finding",
             "create_workspace",
             "add_target",
-            "create_report",
             "test_vpn_profile",
         ] {
             assert!(!items.iter().any(|x| x["name"] == action));
+        }
+        let report = items.iter().find(|x| x["name"] == "create_report").unwrap();
+        assert_eq!(report["annotations"]["readOnlyHint"], false);
+        let formats = report["inputSchema"]["properties"]["format"]["enum"]
+            .as_array()
+            .unwrap();
+        for format in ["md", "json", "csv", "html", "sarif", "pdf", "docx", "xlsx"] {
+            assert!(formats.contains(&json!(format)));
         }
     }
 

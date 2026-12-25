@@ -2,7 +2,7 @@
 // downloads, and webhook delivery visibility.
 
 import { useQuery } from '@tanstack/react-query'
-import { FileText, ListTodo } from 'lucide-react'
+import { FilePlus2, FileText, ListTodo } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { reportApi } from '@/api/client'
 import { ReportJobsTable } from '@/components/ReportJobsTable'
@@ -42,6 +42,7 @@ export function ReportsPage() {
             )}
           </p>
         </div>
+        <Link className="btn-primary" to="/reports/new"><FilePlus2 className="h-4 w-4" /> Build aggregate report</Link>
       </div>
 
       <div className="card">

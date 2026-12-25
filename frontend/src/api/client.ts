@@ -194,6 +194,14 @@ export const workspaceApi = {
 import type { AttackSuite } from './types'
 
 export const taskApi = {
+  list: (params?: { limit?: number; offset?: number; status?: string }) => {
+    const q = new URLSearchParams()
+    if (params?.limit) q.set('limit', String(params.limit))
+    if (params?.offset) q.set('offset', String(params.offset))
+    if (params?.status) q.set('status', params.status)
+    const query = q.toString()
+    return request<{ items: Task[]; total: number; limit: number; offset: number }>(`/tasks${query ? `?${query}` : ''}`)
+  },
   get: (id: string) => request<Task>(`/tasks/${id}`),
   cancel: (id: string) => request<Task>(`/tasks/${id}/cancel`, { method: 'POST' }),
   // Replay (re-run with the same plugin, inputs, workspace). Consent is
@@ -234,6 +242,8 @@ export const reportApi = {
       webhook_secret?: string
     },
   ) => request<ReportJob>(`/tasks/${taskId}/reports`, { method: 'POST', body }),
+  createAggregate: (body: { task_ids: string[]; format: string; severity?: string }) =>
+    request<ReportJob>('/reports', { method: 'POST', body }),
   remove: (id: string) => request<void>(`/reports/${id}`, { method: 'DELETE' }),
 }
 

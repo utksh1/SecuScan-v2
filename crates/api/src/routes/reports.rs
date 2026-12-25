@@ -29,7 +29,10 @@ pub fn router() -> axum::Router<SharedState> {
     axum::Router::new()
         .route("/tasks/:id/report/:format", axum::routing::get(export_sync))
         .route("/tasks/:id/reports", axum::routing::post(create_job))
-        .route("/reports", axum::routing::get(list_jobs))
+        .route(
+            "/reports",
+            axum::routing::get(list_jobs).post(create_aggregate_job),
+        )
         .route(
             "/reports/:id",
             axum::routing::get(get_job).delete(delete_job),
@@ -100,6 +103,89 @@ struct CreateJobRequest {
     webhook_secret: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct CreateAggregateJobRequest {
+    task_ids: Vec<String>,
+    format: String,
+    #[serde(default)]
+    severity: Option<String>,
+}
+
+async fn create_aggregate_job(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Json(body): Json<CreateAggregateJobRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    user.require_scanner()?;
+    if body.task_ids.is_empty() || body.task_ids.len() > 100 {
+        return Err(ApiError::BadRequest(
+            "task_ids must contain between 1 and 100 scan IDs".into(),
+        ));
+    }
+    let mut task_ids = Vec::new();
+    let mut tasks = Vec::new();
+    for id in &body.task_ids {
+        if task_ids.contains(id) {
+            continue;
+        }
+        let task = load_task_for_user(&state, &user, id).await?;
+        require_resource(
+            &state,
+            &user,
+            task.workspace_id.as_deref(),
+            &task.user_id,
+            WorkspacePermission::Write,
+        )
+        .await?;
+        if let Some(first) = tasks.first() {
+            let first: &secuscan_db::models::TaskRow = first;
+            if first.workspace_id != task.workspace_id {
+                return Err(ApiError::BadRequest(
+                    "aggregated reports can only combine scans from one workspace".into(),
+                ));
+            }
+        }
+        task_ids.push(id.clone());
+        tasks.push(task);
+    }
+    let format = canonical_format(&body.format)?;
+    if let Some(severity) = &body.severity {
+        validate_severity(severity)?;
+    }
+    let active = repo::reports::count_active_for_user(&state.db, &user.0.id).await?;
+    if active >= MAX_ACTIVE_JOBS_PER_USER {
+        return Err(ApiError::TooManyRequests(format!(
+            "too many report jobs in flight ({active}); wait for them to finish"
+        )));
+    }
+    let job = repo::reports::create(
+        &state.db,
+        repo::reports::NewReportJob {
+            task_id: &task_ids[0],
+            task_ids: &task_ids,
+            user_id: &user.0.id,
+            format,
+            severity_filter: body.severity.as_deref(),
+            webhook_url: None,
+            webhook_secret: None,
+        },
+    )
+    .await?;
+    let user_id = user.0.id.clone();
+    let sweep_state = state.clone();
+    tokio::spawn(async move {
+        if let Ok(files) =
+            repo::reports::prune_finished(&sweep_state.db, &user_id, RETAINED_FINISHED_JOBS).await
+        {
+            for file in files {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    });
+    spawn_job(state, job.clone());
+    Ok((StatusCode::ACCEPTED, Json(job_to_json(&job))))
+}
+
 async fn create_job(
     State(state): State<SharedState>,
     user: CurrentUser,
@@ -146,6 +232,7 @@ async fn create_job(
         &state.db,
         repo::reports::NewReportJob {
             task_id: &id,
+            task_ids: std::slice::from_ref(&id),
             user_id: &user.0.id,
             format,
             severity_filter: body.severity.as_deref(),

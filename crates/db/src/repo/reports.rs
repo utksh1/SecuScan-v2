@@ -7,6 +7,7 @@ use sqlx::SqlitePool;
 /// Payload for creating a report job (status starts `waiting`).
 pub struct NewReportJob<'a> {
     pub task_id: &'a str,
+    pub task_ids: &'a [String],
     pub user_id: &'a str,
     pub format: &'a str,
     pub severity_filter: Option<&'a str>,
@@ -18,6 +19,9 @@ pub async fn create(pool: &SqlitePool, j: NewReportJob<'_>) -> DbResult<ReportJo
     let row = ReportJobRow {
         id: new_id(),
         task_id: j.task_id.to_string(),
+        task_ids_json: serde_json::to_string(j.task_ids).unwrap_or_else(|_| {
+            format!("[{}]", serde_json::to_string(j.task_id).unwrap_or_default())
+        }),
         user_id: j.user_id.to_string(),
         format: j.format.to_string(),
         severity_filter: j.severity_filter.map(str::to_string),
@@ -33,12 +37,13 @@ pub async fn create(pool: &SqlitePool, j: NewReportJob<'_>) -> DbResult<ReportJo
         finished_at: None,
     };
     sqlx::query(
-        "INSERT INTO report_jobs (id, task_id, user_id, format, severity_filter, status, \
+        "INSERT INTO report_jobs (id, task_id, task_ids_json, user_id, format, severity_filter, status, \
          webhook_url, webhook_secret, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 'waiting', ?6, ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7, ?8, ?9)",
     )
     .bind(&row.id)
     .bind(&row.task_id)
+    .bind(&row.task_ids_json)
     .bind(&row.user_id)
     .bind(&row.format)
     .bind(&row.severity_filter)

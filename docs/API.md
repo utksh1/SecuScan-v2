@@ -131,10 +131,10 @@ default `<data>/reports`) and served by the download endpoint.
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/tasks/:id/reports` | queue a job; body `{format, severity?, webhook_url?, webhook_secret?}` → `202` + job |
+| POST | `/reports` | queue a combined report; body `{task_ids: [scan_id, ...], format, severity?}` → `202` + job. Accepts 1–100 unique scan IDs from one workspace; repeated findings are collapsed by group ID, then fingerprint. |
 | GET | `/reports` | list the caller's jobs (admins see all); `?task_id=&limit=&offset=` |
 | GET | `/reports/:id` | job status |
 | GET | `/reports/:id/download` | the artifact (finished jobs only) |
-| DELETE | `/reports/:id` | delete a job and its artifact |
 | DELETE | `/reports/:id` | delete the job and its artifact |
 
 Formats: `md`, `csv`, `html`, `sarif`, `json`, `pdf`, `docx`, `xlsx` (the
