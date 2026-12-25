@@ -131,7 +131,9 @@ pub fn list_tools(req: JsonRpcRequest) -> JsonRpcResponse {
 fn tool(name: &str, description: &str, schema: Value) -> Value {
     let (read_only, destructive) = match name {
         // Launchers change server state (spawn scans, burn approvals).
-        "start_scan" | "start_people_hunter" | "run_robot" | "create_report" => (false, false),
+        "start_scan" | "start_people_hunter" | "run_robot" => (false, true),
+        // Report creation changes persisted job state but is not destructive.
+        "create_report" => (false, false),
         // Deletion is destructive. Note start_scan is BOTH: it is a state
         // change (not read-only) whose destructiveHint lets clients gate it.
         "delete_task" => (false, true),
