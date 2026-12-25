@@ -2870,6 +2870,33 @@ async fn report_job_lifecycle_downloads_every_format() {
     assert_eq!(resp.status(), 404);
 }
 
+#[tokio::test]
+async fn aggregate_report_over_50_tasks_finishes_within_30_seconds() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+    let mut task_ids = Vec::with_capacity(50);
+    for _ in 0..50 {
+        task_ids.push(sevtest_task(&c, &s.base, &token).await);
+    }
+    let started = std::time::Instant::now();
+    let response = c
+        .post(format!("{}/reports", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"task_ids": task_ids, "format": "json"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let job: serde_json::Value = response.json().await.unwrap();
+    let done = wait_report_terminal(&c, &s.base, &token, job["id"].as_str().unwrap()).await;
+    assert_eq!(done["status"], "finished", "50-task report failed: {done}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "50-task aggregate took {:?}",
+        started.elapsed()
+    );
+}
+
 /// Captures (headers, raw body) of a webhook POST for assertions.
 type Received = std::sync::Arc<std::sync::Mutex<Option<(axum::http::HeaderMap, Vec<u8>)>>>;
 
