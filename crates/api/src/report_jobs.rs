@@ -33,8 +33,10 @@ pub fn job_to_json(j: &ReportJobRow) -> serde_json::Value {
     json!({
         "id": j.id,
         "task_id": j.task_id,
+        "task_ids": serde_json::from_str::<Vec<String>>(&j.task_ids_json).unwrap_or_else(|_| vec![j.task_id.clone()]),
         "format": j.format,
         "severity_filter": j.severity_filter,
+        "executive": j.executive != 0,
         "status": j.status,
         "error": j.error,
         "file_bytes": j.file_bytes,
@@ -114,19 +116,59 @@ async fn run_job(state: &SharedState, job: ReportJobRow) {
 
 /// Render the artifact and write it to disk. Returns `(path, size)`.
 async fn render_job(state: &SharedState, job: &ReportJobRow) -> Result<(String, i64), String> {
-    let task = repo::tasks::get(&state.db, &job.task_id)
-        .await
-        .map_err(|e| format!("task no longer available: {e}"))?;
-    let findings = repo::findings::list_all_for_task(&state.db, &task.id)
-        .await
-        .map_err(|e| format!("cannot load findings: {e}"))?;
+    let mut task_ids: Vec<String> =
+        serde_json::from_str(&job.task_ids_json).unwrap_or_else(|_| vec![job.task_id.clone()]);
+    if task_ids.is_empty() {
+        task_ids.push(job.task_id.clone());
+    }
+    let mut source_tasks = Vec::with_capacity(task_ids.len());
+    let mut findings = Vec::new();
+    for task_id in &task_ids {
+        let task = repo::tasks::get(&state.db, task_id)
+            .await
+            .map_err(|e| format!("task {task_id} no longer available: {e}"))?;
+        findings.extend(
+            repo::findings::list_all_for_task(&state.db, task_id)
+                .await
+                .map_err(|e| format!("cannot load findings for task {task_id}: {e}"))?,
+        );
+        source_tasks.push(task);
+    }
+    let mut manual_findings: Vec<secuscan_db::models::FindingRow> =
+        serde_json::from_str(&job.manual_findings_json)
+            .map_err(|e| format!("invalid engagement findings payload: {e}"))?;
+    findings.append(&mut manual_findings);
+    let mut task = source_tasks
+        .into_iter()
+        .next()
+        .ok_or("report job has no source tasks")?;
+    task.id = job.id.clone();
+    task.plugin_id = "aggregate-report".into();
+    task.plugin_name = format!("Aggregated report · {} scans", task_ids.len());
+    task.target = Some(format!("{} source scans", task_ids.len()));
+
+    // A dedup group represents one finding across repeated scans. Pre-v4 rows
+    // fall back to their stable fingerprint, then their own ID.
+    let mut unique = std::collections::BTreeMap::new();
+    for finding in findings {
+        let identity = finding
+            .group_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("group:{id}"))
+            .or_else(|| finding.fingerprint.as_deref().map(|fp| format!("fp:{fp}")))
+            .unwrap_or_else(|| format!("id:{}", finding.id));
+        unique.entry(identity).or_insert(finding);
+    }
+    let findings: Vec<_> = unique.into_values().collect();
     let filtered = reports_render::filter_min_severity(&findings, job.severity_filter.as_deref());
     let owned: Vec<_> = reports_render::filter_report_visible(&filtered, false)
         .into_iter()
         .collect();
 
     let brand = reports_render::load_branding(&state.db).await;
-    let rendered = reports_render::render(&task, &owned, &job.format, &brand)?;
+    let rendered =
+        reports_render::render_with_mode(&task, &owned, &job.format, &brand, job.executive != 0)?;
 
     let dir = &state.config.reports_dir;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create reports dir: {e}"))?;

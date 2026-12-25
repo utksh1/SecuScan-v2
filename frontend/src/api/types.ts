@@ -353,6 +353,8 @@ export type ReportJobStatus = 'waiting' | 'in_progress' | 'finished' | 'failed'
 export interface ReportJob {
   id: string
   task_id: string
+  task_ids?: string[]
+  executive?: boolean
   format: ReportFormat
   severity_filter: string | null
   status: ReportJobStatus

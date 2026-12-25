@@ -2554,6 +2554,105 @@ async fn sevtest_task(c: &reqwest::Client, base: &str, token: &str) -> String {
 }
 
 #[tokio::test]
+async fn engagement_report_includes_manual_findings_and_scans() {
+    let s = spawn_app().await;
+    let (c, token) = login(&s).await;
+    let task = sevtest_task(&c, &s.base, &token).await;
+    let response = c
+        .post(format!("{}/engagements", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"name": "Quarterly assessment", "description": "Combined deliverable"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let engagement: serde_json::Value = response.json().await.unwrap();
+    let engagement_id = engagement["id"].as_str().unwrap();
+    let response = c
+        .post(format!("{}/engagements/{engagement_id}/tasks", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"task_ids": [&task]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response = c
+        .post(format!(
+            "{}/engagements/{engagement_id}/manual-findings",
+            s.base
+        ))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "title": "Manual access-control weakness",
+            "severity": "high",
+            "description": "Analyst verified cross-account access.",
+            "remediation": "Enforce object-level authorization.",
+            "proof": "Observed with the approved test account.",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let manual: serde_json::Value = response.json().await.unwrap();
+    let manual_id = manual["id"].as_str().unwrap();
+    let response = c
+        .patch(format!(
+            "{}/engagements/{engagement_id}/manual-findings/{manual_id}",
+            s.base
+        ))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "title": "Manual access-control weakness (verified)",
+            "severity": "high",
+            "description": "Analyst verified cross-account access.",
+            "remediation": "Enforce object-level authorization.",
+            "proof": "Observed with the approved test account.",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response = c
+        .post(format!("{}/engagements/{engagement_id}/reports", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"format": "json", "executive": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        202,
+        "engagement report: {}",
+        response.status()
+    );
+    let job: serde_json::Value = response.json().await.unwrap();
+    let id = job["id"].as_str().unwrap();
+    let done = wait_report_terminal(&c, &s.base, &token, id).await;
+    assert_eq!(
+        done["status"], "finished",
+        "engagement report failed: {done}"
+    );
+    let report: serde_json::Value = c
+        .get(format!("{}/reports/{id}/download", s.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 4);
+    assert!(findings
+        .iter()
+        .any(|f| f["title"] == "Manual access-control weakness (verified)"));
+    assert_eq!(
+        report["executive_summary"]["severity_distribution"]["high"],
+        2
+    );
+}
+
+#[tokio::test]
 async fn report_job_lifecycle_downloads_every_format() {
     let s = spawn_app().await;
     let (c, token) = login(&s).await;
@@ -2635,6 +2734,42 @@ async fn report_job_lifecycle_downloads_every_format() {
         .unwrap()
         .iter()
         .all(|j| j["task_id"] == serde_json::json!(task)));
+
+    // Aggregation deduplicates the same scanner findings across repeated
+    // scans and records both source task IDs on the job.
+    let task2 = sevtest_task(&c, &s.base, &token).await;
+    let resp = c
+        .post(format!("{}/reports", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "task_ids": [&task, &task2],
+            "format": "json",
+            "executive": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202, "aggregate create: {}", resp.status());
+    let aggregate: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(aggregate["task_ids"].as_array().unwrap().len(), 2);
+    let aggregate_id = aggregate["id"].as_str().unwrap();
+    let done = wait_report_terminal(&c, &s.base, &token, aggregate_id).await;
+    assert_eq!(done["status"], "finished", "aggregate job failed: {done}");
+    let downloaded: serde_json::Value = c
+        .get(format!("{}/reports/{aggregate_id}/download", s.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(downloaded["findings"].as_array().unwrap().len(), 3);
+    assert_eq!(downloaded["executive_summary"]["total_findings"], 3);
+    assert_eq!(
+        downloaded["executive_summary"]["severity_distribution"]["critical"],
+        1
+    );
 
     // Deleting a job removes the artifact (download 404 afterwards).
     let some_id = list["items"][0]["id"].as_str().unwrap().to_string();

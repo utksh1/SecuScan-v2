@@ -17,6 +17,8 @@ import { VpnPage } from '@/pages/VpnPage'
 import { WorkflowsPage } from '@/pages/Workflows'
 import { TargetsPage } from '@/pages/Targets'
 import { ReportsPage } from '@/pages/Reports'
+import { ReportBuilderPage } from '@/pages/ReportBuilder'
+import { EngagementsPage } from '@/pages/Engagements'
 import { SchedulesPage } from '@/pages/Schedules'
 import { SettingsPage } from '@/pages/Settings'
 import { AttackSurfacePage } from '@/pages/AttackSurfacePage'
@@ -88,6 +90,8 @@ export default function App() {
               <Route path="/surface" element={<AttackSurfacePage />} />
               <Route path="/handlers" element={<OobHandlersPage />} />
               <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/reports/new" element={<ReportBuilderPage />} />
+              <Route path="/engagements" element={<EngagementsPage />} />
               <Route path="/schedules" element={<SchedulesPage />} />
               <Route path="/workflows" element={<WorkflowsPage />} />
               <Route path="/settings" element={<SettingsPage />} />

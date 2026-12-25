@@ -8,6 +8,7 @@ pub mod branding;
 pub mod collab;
 pub mod dashboard;
 pub mod diff;
+pub mod engagements;
 pub mod findings;
 pub mod mcp_approvals;
 pub mod metrics;
@@ -39,6 +40,7 @@ pub fn api_router() -> axum::Router<SharedState> {
         .merge(mcp_approvals::router())
         .merge(sse::router())
         .merge(findings::router())
+        .merge(engagements::router())
         .merge(reports::router())
         .merge(workflows::router())
         .merge(workspaces::router())

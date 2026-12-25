@@ -131,11 +131,19 @@ default `<data>/reports`) and served by the download endpoint.
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/tasks/:id/reports` | queue a job; body `{format, severity?, webhook_url?, webhook_secret?}` → `202` + job |
+| POST | `/reports` | queue a combined report; body `{task_ids: [scan_id, ...], format, severity?, executive?}` → `202` + job. Accepts 1–100 unique scan IDs from one workspace; repeated findings are collapsed by group ID, then fingerprint. Executive PDF/DOCX/HTML/JSON adds a severity distribution, risk overview, and recommended remediation windows. |
 | GET | `/reports` | list the caller's jobs (admins see all); `?task_id=&limit=&offset=` |
 | GET | `/reports/:id` | job status |
 | GET | `/reports/:id/download` | the artifact (finished jobs only) |
-| DELETE | `/reports/:id` | delete a job and its artifact |
 | DELETE | `/reports/:id` | delete the job and its artifact |
+| POST | `/engagements` | create an engagement with optional workspace scope |
+| GET | `/engagements` | list engagements visible to the caller |
+| GET | `/engagements/:id` | get scans and analyst-authored findings in an engagement |
+| POST | `/engagements/:id/tasks` | attach 1–100 scans from the engagement workspace |
+| POST | `/engagements/:id/manual-findings` | add an editable manual finding to the deliverable |
+| PATCH | `/engagements/:id/manual-findings/:finding_id` | edit a manual deliverable finding |
+| DELETE | `/engagements/:id/manual-findings/:finding_id` | remove a manual deliverable finding |
+| POST | `/engagements/:id/reports` | queue a DOCX or other supported report combining scan and manual findings |
 
 Formats: `md`, `csv`, `html`, `sarif`, `json`, `pdf`, `docx`, `xlsx` (the
 historical `markdown` alias is accepted and canonicalized to `md`). The
