@@ -342,6 +342,18 @@ pub struct AttackSurfaceAssetRow {
     pub created_at: String,
 }
 
+/// Typed evidence attached to a finding. Content is stored as redacted JSON;
+/// the hash lets exports detect accidental content changes.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FindingEvidenceRow {
+    pub id: String,
+    pub finding_id: String,
+    pub evidence_type: String,
+    pub content_json: String,
+    pub content_sha256: String,
+    pub created_at: String,
+}
+
 /// Reusable authentication profile for web scans.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct AuthProfileRow {

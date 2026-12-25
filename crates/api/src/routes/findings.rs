@@ -19,6 +19,7 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/findings", axum::routing::get(list).post(create))
         .route("/findings/bulk", axum::routing::patch(bulk_triage))
         .route("/findings/:id", axum::routing::get(get_one))
+        .route("/findings/:id/evidence", axum::routing::get(get_evidence))
         .route("/findings/:id/triage", axum::routing::patch(triage))
 }
 
@@ -195,6 +196,25 @@ async fn get_one(
         body["fp_memory"] = fp_memory_to_json(&state, &fp).await;
     }
     Ok(Json(body))
+}
+
+async fn get_evidence(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    load_finding_for_user(&state, &user, &id).await?;
+    let rows = repo::finding_evidence::list_for_finding(&state.db, &id).await?;
+    Ok(Json(json!({
+        "items": rows.iter().map(|row| json!({
+            "id": row.id,
+            "finding_id": row.finding_id,
+            "evidence_type": row.evidence_type,
+            "content": serde_json::from_str::<Value>(&row.content_json).unwrap_or(Value::Null),
+            "content_sha256": row.content_sha256,
+            "created_at": row.created_at,
+        })).collect::<Vec<_>>(),
+    })))
 }
 
 /// Resolve the FP-memory row (if any) matching a finding's
