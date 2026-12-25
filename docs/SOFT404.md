@@ -51,6 +51,7 @@ The classifier and dataset schema share a closed lowercase canonical label enum 
   - **Errors & truncated bodies** (`timeout`, `network`, `redirect_limit`, `oversized`): `label = "inconclusive"`, `needs_review = true`, `features = null`.
   - **Non-2xx readable responses** (`404`, `410`, `3xx` without `Location`, `5xx`): `label = "inconclusive"`, `needs_review = true`, `features` extracted, `suggested_label = null`.
   - **`2xx` full bounded responses**: `features` extracted, `suggested_label` and `suggested_probability` populated from `classifyFeatures(features)`, and `label = "inconclusive"`, `needs_review = true` pending human review.
+  - **Cross-origin redirects** are refused before following them; only the explicitly supplied target origin is probed.
 
 ---
 
@@ -212,4 +213,9 @@ cargo run -q -p secuscan-cli --locked -- soft404-eval \
 Run the Rust evaluation & regression test suite:
 ```bash
 cargo test -p secuscan-core --locked --test soft404_eval
+```
+
+The collector and shared Node schema regressions run in CI with:
+```bash
+node --test scripts/soft404_dataset.test.mjs scripts/db_scaling.test.mjs
 ```

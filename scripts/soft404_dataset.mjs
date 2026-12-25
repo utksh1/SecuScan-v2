@@ -535,6 +535,36 @@ export async function collectDataset(options = {}) {
               };
             }
 
+            // The collector is scoped to the explicitly supplied target. A
+            // redirect must not silently expand that authorization boundary.
+            const targetOrigin = new URL(cfg.target).origin;
+            if (nextUrl.origin !== targetOrigin) {
+              return {
+                schema_version: SCHEMA_VERSION,
+                collector_version: COLLECTOR_VERSION,
+                target: cfg.target,
+                url: initialUrl,
+                path,
+                timestamp,
+                status,
+                content_length: contentLength,
+                redirect_chain: redirectChain,
+                label: "inconclusive",
+                needs_review: true,
+                suggested_label: null,
+                suggested_probability: null,
+                raw_observation: {
+                  http_status: status,
+                  content_type: contentType,
+                  body_bytes: 0,
+                  body_truncated: false,
+                  error: `Cross-origin redirect refused: ${nextUrl.origin}`,
+                  error_kind: "redirect_limit",
+                },
+                features: null,
+              };
+            }
+
             const nextUrlStr = nextUrl.toString();
             if (visitedUrls.has(nextUrlStr)) {
               return {

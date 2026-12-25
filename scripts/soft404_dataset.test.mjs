@@ -240,6 +240,37 @@ test("handles bounded multi-hop redirects, max-redirects exceeded, and redirect 
   }
 });
 
+test("refuses cross-origin redirects without probing the redirected host", async () => {
+  let redirectedRequests = 0;
+  const destination = await startFixtureServer((_req, res) => {
+    redirectedRequests++;
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("destination must not be reached");
+  });
+  const source = await startFixtureServer((_req, res) => {
+    res.writeHead(302, { location: `${destination.baseUrl}/outside-scope` });
+    res.end();
+  });
+
+  try {
+    const corpus = await collectDataset({
+      target: source.baseUrl,
+      paths: ["/redirect-outside"],
+      rateLimitRps: 0,
+      minDelayMs: 0,
+      timeoutMs: 2000,
+    });
+
+    assert.equal(corpus.rows[0].label, "inconclusive");
+    assert.equal(corpus.rows[0].raw_observation.error_kind, "redirect_limit");
+    assert.match(corpus.rows[0].raw_observation.error, /Cross-origin redirect refused/);
+    assert.equal(redirectedRequests, 0);
+  } finally {
+    await source.close();
+    await destination.close();
+  }
+});
+
 test("fails explicitly with timeout on both slow headers and slow streaming body", async () => {
   const pendingTimers = [];
   const srv = await startFixtureServer((req, res) => {
