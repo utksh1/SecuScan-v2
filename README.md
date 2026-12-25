@@ -72,6 +72,20 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Quick start
 
+### Optional: local Greenbone / OpenVAS
+
+For an isolated vulnerability-scanning lab, see
+[`docs/GVM_SETUP.md`](docs/GVM_SETUP.md). With Docker Compose running, the
+helper script downloads Greenbone's official Community Edition Compose file and
+starts its containers:
+
+```bash
+scripts/gvm.sh setup
+```
+
+The first feed import can take hours. Keep the management UI local and scan only
+authorized lab fixtures.
+
 ### From source
 
 ```bash
