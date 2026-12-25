@@ -12,6 +12,7 @@ pub struct NewReportJob<'a> {
     pub format: &'a str,
     pub severity_filter: Option<&'a str>,
     pub executive: bool,
+    pub manual_findings_json: Option<&'a str>,
     pub webhook_url: Option<&'a str>,
     pub webhook_secret: Option<&'a str>,
 }
@@ -27,6 +28,7 @@ pub async fn create(pool: &SqlitePool, j: NewReportJob<'_>) -> DbResult<ReportJo
         format: j.format.to_string(),
         severity_filter: j.severity_filter.map(str::to_string),
         executive: i64::from(j.executive),
+        manual_findings_json: j.manual_findings_json.unwrap_or("[]").to_string(),
         status: "waiting".to_string(),
         error: None,
         file_path: None,
@@ -39,9 +41,9 @@ pub async fn create(pool: &SqlitePool, j: NewReportJob<'_>) -> DbResult<ReportJo
         finished_at: None,
     };
     sqlx::query(
-        "INSERT INTO report_jobs (id, task_id, task_ids_json, user_id, format, severity_filter, executive, status, \
+        "INSERT INTO report_jobs (id, task_id, task_ids_json, user_id, format, severity_filter, executive, manual_findings_json, status, \
          webhook_url, webhook_secret, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'waiting', ?8, ?9, ?10)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9, ?10, ?11)",
     )
     .bind(&row.id)
     .bind(&row.task_id)
@@ -49,7 +51,8 @@ pub async fn create(pool: &SqlitePool, j: NewReportJob<'_>) -> DbResult<ReportJo
     .bind(&row.user_id)
     .bind(&row.format)
     .bind(&row.severity_filter)
-    .bind(&row.executive)
+    .bind(row.executive)
+    .bind(&row.manual_findings_json)
     .bind(&row.webhook_url)
     .bind(&row.webhook_secret)
     .bind(&row.created_at)

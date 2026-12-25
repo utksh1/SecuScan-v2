@@ -6,6 +6,7 @@ pub mod attack_surface;
 pub mod auth_profiles;
 pub mod branding;
 pub mod collab;
+pub mod engagements;
 pub mod finding_dedup;
 pub mod finding_evidence;
 pub mod findings;

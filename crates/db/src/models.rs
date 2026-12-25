@@ -125,7 +125,7 @@ pub struct TaskEventRow {
     pub seq: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct FindingRow {
     pub id: String,
     pub task_id: String,
@@ -265,6 +265,7 @@ pub struct ReportJobRow {
     /// Minimum-severity threshold; NULL = include everything.
     pub severity_filter: Option<String>,
     pub executive: i64,
+    pub manual_findings_json: String,
     /// `waiting` | `in_progress` | `finished` | `failed`.
     pub status: String,
     pub error: Option<String>,
@@ -276,6 +277,30 @@ pub struct ReportJobRow {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct EngagementRow {
+    pub id: String,
+    pub workspace_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct EngagementManualFindingRow {
+    pub id: String,
+    pub engagement_id: String,
+    pub severity: String,
+    pub category: String,
+    pub title: String,
+    pub description: String,
+    pub remediation: String,
+    pub proof: String,
+    pub created_at: String,
 }
 
 impl ReportJobRow {

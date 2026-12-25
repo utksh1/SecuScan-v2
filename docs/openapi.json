@@ -1880,6 +1880,84 @@
         }
       }
     },
+    "/engagements": {
+      "get": {
+        "tags": ["Reports"],
+        "summary": "List visible engagements",
+        "security": [{"BearerAuth": []}],
+        "responses": {"200": {"description": "Visible engagement summaries"}}
+      },
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Create engagement",
+        "security": [{"BearerAuth": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "workspace_id": {"type": "string"}}}}}},
+        "responses": {"201": {"description": "Engagement created"}}
+      }
+    },
+    "/engagements/:id": {
+      "get": {
+        "tags": ["Reports"],
+        "summary": "Get engagement detail",
+        "security": [{"BearerAuth": []}],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "Engagement, source tasks, and manual findings"}}
+      }
+    },
+    "/engagements/:id/tasks": {
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Add scans to engagement",
+        "security": [{"BearerAuth": []}],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["task_ids"], "properties": {"task_ids": {"type": "array", "maxItems": 100, "items": {"type": "string"}}}}}}},
+        "responses": {"200": {"description": "Scans attached"}}
+      }
+    },
+    "/engagements/:id/manual-findings": {
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Add manual engagement finding",
+        "security": [{"BearerAuth": []}],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["title", "severity"], "properties": {"title": {"type": "string"}, "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]}, "category": {"type": "string"}, "description": {"type": "string"}, "remediation": {"type": "string"}, "proof": {"type": "string"}}}}}},
+        "responses": {"201": {"description": "Manual finding created"}}
+      }
+    },
+    "/engagements/:id/manual-findings/:finding_id": {
+      "patch": {
+        "tags": ["Reports"],
+        "summary": "Edit manual engagement finding",
+        "security": [{"BearerAuth": []}],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "finding_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["title", "severity"], "properties": {"title": {"type": "string"}, "severity": {"type": "string"}, "category": {"type": "string"}, "description": {"type": "string"}, "remediation": {"type": "string"}, "proof": {"type": "string"}}}}}},
+        "responses": {"200": {"description": "Manual finding updated"}}
+      },
+      "delete": {
+        "tags": ["Reports"],
+        "summary": "Delete manual engagement finding",
+        "security": [{"BearerAuth": []}],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "finding_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"204": {"description": "Manual finding deleted"}}
+      }
+    },
+    "/engagements/:id/reports": {
+      "post": {
+        "tags": ["Reports"],
+        "summary": "Queue engagement report",
+        "description": "Combine all attached scan findings and manual engagement findings into one asynchronous report.",
+        "security": [{"BearerAuth": []}],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["format"], "properties": {"format": {"type": "string", "enum": ["md", "csv", "html", "sarif", "json", "pdf", "docx", "xlsx"]}, "severity": {"type": "string"}, "executive": {"type": "boolean"}}}}}},
+        "responses": {"202": {"description": "Report job queued"}}
+      }
+    },
     "/reports/:id/download": {
       "get": {
         "tags": [

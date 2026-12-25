@@ -134,6 +134,10 @@ async fn render_job(state: &SharedState, job: &ReportJobRow) -> Result<(String, 
         );
         source_tasks.push(task);
     }
+    let mut manual_findings: Vec<secuscan_db::models::FindingRow> =
+        serde_json::from_str(&job.manual_findings_json)
+            .map_err(|e| format!("invalid engagement findings payload: {e}"))?;
+    findings.append(&mut manual_findings);
     let mut task = source_tasks
         .into_iter()
         .next()
