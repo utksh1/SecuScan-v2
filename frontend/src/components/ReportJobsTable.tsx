@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Shared table of async report jobs: status, artifact, webhook delivery.
 // Used by the global Reports page and the per-task Reports tab.
 
@@ -41,6 +42,7 @@ export function ReportJobsTable({
   jobs: ReportJob[]
   showTask?: boolean
 }) {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
 
   const remove = useMutation({
@@ -62,7 +64,7 @@ export function ReportJobsTable({
   if (jobs.length === 0) {
     return (
       <p className="px-4 py-8 text-center text-sm text-slate-500">
-        No report jobs yet.
+        {tr("No report jobs yet.")}
       </p>
     )
   }
@@ -72,13 +74,13 @@ export function ReportJobsTable({
       <table className="min-w-full divide-y divide-slate-200 text-sm">
         <thead>
           <tr className="text-left text-xs uppercase tracking-wide text-slate-400">
-            {showTask && <th className="px-4 py-2.5 font-medium">Task</th>}
-            <th className="px-4 py-2.5 font-medium">Format</th>
-            <th className="px-4 py-2.5 font-medium">Status</th>
-            <th className="px-4 py-2.5 font-medium">Severity</th>
-            <th className="px-4 py-2.5 font-medium">Size</th>
-            <th className="px-4 py-2.5 font-medium">Webhook</th>
-            <th className="px-4 py-2.5 font-medium">Created</th>
+            {showTask && <th className="px-4 py-2.5 font-medium">{tr("Task")}</th>}
+            <th className="px-4 py-2.5 font-medium">{tr("Format")}</th>
+            <th className="px-4 py-2.5 font-medium">{tr("Status")}</th>
+            <th className="px-4 py-2.5 font-medium">{tr("Severity")}</th>
+            <th className="px-4 py-2.5 font-medium">{tr("Size")}</th>
+            <th className="px-4 py-2.5 font-medium">{tr("Webhook")}</th>
+            <th className="px-4 py-2.5 font-medium">{tr("Created")}</th>
             <th className="px-4 py-2.5 font-medium" />
           </tr>
         </thead>
@@ -112,7 +114,7 @@ export function ReportJobsTable({
                 </div>
               </td>
               <td className="px-4 py-2.5 text-slate-500">
-                {j.severity_filter ? `${j.severity_filter}+` : 'all'}
+                {j.severity_filter ? `${j.severity_filter}+` : tr('all')}
               </td>
               <td className="px-4 py-2.5 text-slate-500">
                 {j.file_bytes != null ? formatBytes(j.file_bytes) : '—'}
@@ -124,7 +126,7 @@ export function ReportJobsTable({
                     title={j.webhook_url}
                   >
                     <Webhook className="h-3.5 w-3.5" />
-                    {j.webhook_attempts} attempt{j.webhook_attempts === 1 ? '' : 's'}
+                    {j.webhook_attempts} {tr(j.webhook_attempts === 1 ? 'attempt' : 'attempts')}
                   </span>
                 ) : (
                   <span className="text-xs text-slate-300">—</span>
@@ -136,7 +138,7 @@ export function ReportJobsTable({
                   {j.status === 'finished' && j.download_path && (
                     <button
                       className="rounded p-1.5 text-slate-400 transition-colors hover:bg-brand-50 hover:text-brand-600"
-                      title="Download artifact"
+                      title={tr("Download artifact")}
                       onClick={() => void download(j)}
                     >
                       <Download className="h-4 w-4" />
@@ -144,7 +146,7 @@ export function ReportJobsTable({
                   )}
                   <button
                     className="rounded p-1.5 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
-                    title="Delete job and artifact"
+                    title={tr("Delete job and artifact")}
                     onClick={() => remove.mutate(j.id)}
                     disabled={remove.isPending && remove.variables === j.id}
                   >

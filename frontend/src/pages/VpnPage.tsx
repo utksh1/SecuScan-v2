@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // VPN Profiles: named OpenVPN configs pinned to workspaces. Scans admitted
 // in a pinned workspace require the tunnel to be up (auto-connect) —
 // see the admission pipeline pre-flight.
@@ -32,6 +33,7 @@ function VpnStatusBadge({ status }: { status: VpnProfile['status'] }) {
 }
 
 export function VpnPage() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { user } = useAuth()
   const { selected } = useWorkspace()
@@ -108,19 +110,17 @@ export function VpnPage() {
   const openvpnAvailable = profiles.length === 0 || profiles.some((p) => p.openvpn_available)
   const workspaces = (wsData?.items ?? []) as Workspace[]
 
-  if (isLoading) return <Spinner label="Loading VPN profiles…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading VPN profiles…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   return (
     <div className="space-y-4">
       <div className="flex items-start gap-3">
         <Network className="mt-1 h-6 w-6 shrink-0 text-brand-600" />
         <div>
-          <h2 className="text-lg font-semibold text-slate-800">VPN Profiles</h2>
+          <h2 className="text-lg font-semibold text-slate-800">{tr("VPN Profiles")}</h2>
           <p className="text-sm text-slate-500">
-            Upload OpenVPN (<span className="font-mono">.ovpn</span>) configs and pin one to a
-            workspace: scans in that workspace are admitted only while the tunnel is up, and every
-            task records which profile guaranteed its route.
+            {tr("Upload OpenVPN (")}<span className="font-mono">{tr(".ovpn")}</span>{tr(") configs and pin one to a workspace: scans in that workspace are admitted only while the tunnel is up, and every task records which profile guaranteed its route.")}
           </p>
         </div>
       </div>
@@ -132,29 +132,27 @@ export function VpnPage() {
       )}
       {!openvpnAvailable && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          The <span className="font-mono">openvpn</span> binary is not available on the server.
-          Profiles can still be stored and pinned to workspaces, but connecting — and therefore
-          scanning through them — will fail until the binary is installed.
+          {tr("The")} <span className="font-mono">{tr("openvpn")}</span> {tr("binary is not available on the server. Profiles can still be stored and pinned to workspaces, but connecting — and therefore scanning through them — will fail until the binary is installed.")}
         </div>
       )}
 
       {canManage && (
         <div className="card p-4">
-          <h3 className="mb-3 text-sm font-semibold text-slate-700">Add profile</h3>
+          <h3 className="mb-3 text-sm font-semibold text-slate-700">{tr("Add profile")}</h3>
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <label className="label" htmlFor="vpn-name">Profile name</label>
+              <label className="label" htmlFor="vpn-name">{tr("Profile name")}</label>
               <input
                 id="vpn-name"
                 className="input"
-                placeholder="corp-internal-tunnel"
+                placeholder={tr("corp-internal-tunnel")}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={120}
               />
             </div>
             <div>
-              <label className="label" htmlFor="vpn-file">Import .ovpn file</label>
+              <label className="label" htmlFor="vpn-file">{tr("Import .ovpn file")}</label>
               <input
                 id="vpn-file"
                 ref={fileRef}
@@ -165,11 +163,11 @@ export function VpnPage() {
               />
             </div>
           </div>
-          <label className="label mt-3" htmlFor="vpn-config">Config text</label>
+          <label className="label mt-3" htmlFor="vpn-config">{tr("Config text")}</label>
           <textarea
             id="vpn-config"
             className="input min-h-[140px] font-mono text-xs"
-            placeholder={'client\ndev tun\nproto udp\nremote vpn.corp.example 1194\n<ca>…</ca>'}
+            placeholder={tr('client\ndev tun\nproto udp\nremote vpn.corp.example 1194\n<ca>…</ca>')}
             value={configText}
             onChange={(e) => setConfigText(e.target.value)}
           />
@@ -183,7 +181,7 @@ export function VpnPage() {
               onClick={() => createMut.mutate()}
             >
               <UploadCloud className="h-4 w-4" />
-              {createMut.isPending ? 'Saving…' : 'Save profile'}
+              {createMut.isPending ? tr('Saving…') : tr('Save profile')}
             </button>
           </div>
         </div>
@@ -191,7 +189,7 @@ export function VpnPage() {
 
       {profiles.length === 0 ? (
         <EmptyState
-          title="No VPN profiles yet"
+          title={tr("No VPN profiles yet")}
           description="Add an OpenVPN profile above, then pin it to a workspace to enforce tunneled scanning."
         />
       ) : (
@@ -199,12 +197,12 @@ export function VpnPage() {
           <table className="w-full min-w-[760px]">
             <thead className="border-b border-slate-100 bg-slate-50/60">
               <tr>
-                <th className="th">Profile</th>
-                <th className="th">Status</th>
-                <th className="th">Interface</th>
-                <th className="th">Connected</th>
-                <th className="th">Pinned workspace</th>
-                <th className="th text-right">Actions</th>
+                <th className="th">{tr("Profile")}</th>
+                <th className="th">{tr("Status")}</th>
+                <th className="th">{tr("Interface")}</th>
+                <th className="th">{tr("Connected")}</th>
+                <th className="th">{tr("Pinned workspace")}</th>
+                <th className="th text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -214,7 +212,7 @@ export function VpnPage() {
                   <tr key={p.id} className="align-top">
                     <td className="td">
                       <div className="font-medium text-slate-700">{p.name}</div>
-                      <div className="text-xs text-slate-400">{(p.config_size / 1024).toFixed(1)} KB config</div>
+                      <div className="text-xs text-slate-400">{(p.config_size / 1024).toFixed(1)} {tr("KB config")}</div>
                       {(p.last_error || p.error) && (
                         <div className="mt-1 max-w-[320px] rounded bg-rose-50 px-2 py-1 text-xs text-rose-700">
                           {p.error ?? p.last_error}
@@ -228,7 +226,7 @@ export function VpnPage() {
                       {pinned ? (
                         <span className="font-medium text-slate-600">{pinned.name}</span>
                       ) : (
-                        <span className="text-slate-400">not pinned</span>
+                        <span className="text-slate-400">{tr("not pinned")}</span>
                       )}
                       {canManage && (
                         <select
@@ -241,7 +239,7 @@ export function VpnPage() {
                             attachMut.mutate({ wsId, profileId: p.id })
                           }}
                         >
-                          <option value="">Pin to workspace…</option>
+                          <option value="">{tr("Pin to workspace…")}</option>
                           {workspaces
                             .filter((w) => w.vpn_profile_id !== p.id)
                             .map((w) => (
@@ -257,9 +255,9 @@ export function VpnPage() {
                             className="btn-ghost px-2 py-1 text-xs"
                             disabled={testMut.isPending}
                             onClick={() => testMut.mutate(p.id)}
-                            title="Validate config without connecting"
+                            title={tr("Validate config without connecting")}
                           >
-                            Test
+                            {tr("Test")}
                           </button>
                         )}
                         {canManage && p.status !== 'connected' && (
@@ -267,9 +265,9 @@ export function VpnPage() {
                             className="btn-ghost px-2 py-1 text-xs text-emerald-700 hover:bg-emerald-50"
                             disabled={connectMut.isPending}
                             onClick={() => connectMut.mutate(p.id)}
-                            title="Connect tunnel"
+                            title={tr("Connect tunnel")}
                           >
-                            <PlugZap className="h-3.5 w-3.5" /> Connect
+                            <PlugZap className="h-3.5 w-3.5" /> {tr("Connect")}
                           </button>
                         )}
                         {canManage && p.status === 'connected' && (
@@ -277,9 +275,9 @@ export function VpnPage() {
                             className="btn-ghost px-2 py-1 text-xs text-sky-700 hover:bg-sky-50"
                             disabled={disconnectMut.isPending}
                             onClick={() => disconnectMut.mutate(p.id)}
-                            title="Disconnect tunnel"
+                            title={tr("Disconnect tunnel")}
                           >
-                            <Plug className="h-3.5 w-3.5" /> Disconnect
+                            <Plug className="h-3.5 w-3.5" /> {tr("Disconnect")}
                           </button>
                         )}
                         {canManage && pinned && (
@@ -289,7 +287,7 @@ export function VpnPage() {
                             onClick={() => attachMut.mutate({ wsId: pinned.id, profileId: null })}
                             title={`Unpin from ${pinned.name}`}
                           >
-                            <ShieldQuestion className="h-3.5 w-3.5" /> Unpin
+                            <ShieldQuestion className="h-3.5 w-3.5" /> {tr("Unpin")}
                           </button>
                         )}
                         {canManage && (
@@ -297,7 +295,7 @@ export function VpnPage() {
                             className="btn-ghost px-2 py-1 text-xs text-rose-600 hover:bg-rose-50"
                             disabled={removeMut.isPending}
                             onClick={() => removeMut.mutate(p.id)}
-                            title="Delete profile"
+                            title={tr("Delete profile")}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -314,8 +312,8 @@ export function VpnPage() {
 
       <p className="text-xs text-slate-400">
         {selected === 'personal'
-          ? 'Tip: create a workspace for each internal network and pin its VPN profile there.'
-          : 'The selected workspace uses the profile pinned to it above.'}
+          ? tr('Tip: create a workspace for each internal network and pin its VPN profile there.')
+          : tr('The selected workspace uses the profile pinned to it above.')}
       </p>
     </div>
   )

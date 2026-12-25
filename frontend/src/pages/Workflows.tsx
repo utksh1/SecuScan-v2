@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -10,6 +11,7 @@ import { formatDate } from '@/utils/format'
 import { useAuth } from '@/auth/AuthContext'
 
 export function WorkflowsPage() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { user } = useAuth()
   const [creating, setCreating] = useState(false)
@@ -35,8 +37,8 @@ export function WorkflowsPage() {
 
   const canEdit = user?.role === 'admin' || user?.role === 'scanner'
 
-  if (isLoading) return <Spinner label="Loading workflows…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading workflows…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   const workflows = data?.items ?? []
 
@@ -44,18 +46,18 @@ export function WorkflowsPage() {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <p className="text-sm text-slate-500">
-          Chains of scanners executed in order — a failed step stops the run.
+          {tr("Chains of scanners executed in order — a failed step stops the run.")}
         </p>
         {canEdit && (
           <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" /> New workflow
+            <Plus className="h-4 w-4" /> {tr("New workflow")}
           </button>
         )}
       </div>
 
       {workflows.length === 0 ? (
         <EmptyState
-          title="No workflows yet"
+          title={tr("No workflows yet")}
           description="Create a workflow to chain scanners, e.g. recon → port scan → headers."
         />
       ) : (
@@ -94,6 +96,7 @@ function WorkflowCard({
   onCancelRun: (runId: string) => void
   running: boolean
 }) {
+  const { t: tr } = useI18n()
   const { data: runs } = useQuery({
     queryKey: ['workflow-runs', w.id],
     queryFn: () => request<{ items: WorkflowRun[] }>(`/workflows/${w.id}/runs`),
@@ -108,18 +111,18 @@ function WorkflowCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-800">{w.name}</h3>
-          <p className="text-xs text-slate-400">{w.description || 'no description'}</p>
+          <p className="text-xs text-slate-400">{w.description || tr('no description')}</p>
         </div>
         <div className="flex items-center gap-2">
           {canRun && (
             <button className="btn-primary text-xs" onClick={onRun} disabled={running}>
-              <Play className="h-3.5 w-3.5" /> {running ? 'Starting…' : 'Run'}
+              <Play className="h-3.5 w-3.5" /> {running ? tr('Starting…') : tr('Run')}
             </button>
           )}
           <button
             className="btn-ghost px-2 py-1 text-xs text-slate-400 hover:text-rose-600"
             onClick={onDelete}
-            title="Delete workflow"
+            title={tr("Delete workflow")}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -142,7 +145,7 @@ function WorkflowCard({
       {(runs?.items ?? []).length > 0 && (
         <div className="mt-4 border-t border-slate-100 pt-3">
           <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-slate-400">
-            Recent runs
+            {tr("Recent runs")}
           </div>
           <div className="space-y-1.5">
             {(runs?.items ?? []).slice(0, 5).map((r) => {
@@ -165,10 +168,10 @@ function WorkflowCard({
                 {runActive && canRun && (
                   <button
                     className="btn-ghost ml-auto px-2 py-0.5 text-xs text-slate-500 hover:text-rose-600"
-                    title="Cancel this run"
+                    title={tr("Cancel this run")}
                     onClick={() => onCancelRun(r.id)}
                   >
-                    Cancel
+                    {tr("Cancel")}
                   </button>
                 )}
               </div>
@@ -182,6 +185,7 @@ function WorkflowCard({
 }
 
 function CreateWorkflowModal({ onClose }: { onClose: () => void }) {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -238,8 +242,8 @@ function CreateWorkflowModal({ onClose }: { onClose: () => void }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div className="card max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-800">New workflow</h2>
-          <button className="btn-ghost px-2" onClick={onClose} aria-label="Close">
+          <h2 className="text-base font-semibold text-slate-800">{tr("New workflow")}</h2>
+          <button className="btn-ghost px-2" onClick={onClose} aria-label={tr("Close")}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -247,40 +251,40 @@ function CreateWorkflowModal({ onClose }: { onClose: () => void }) {
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label" htmlFor="wf-name">Name</label>
+              <label className="label" htmlFor="wf-name">{tr("Name")}</label>
               <input
                 id="wf-name"
                 className="input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="lab-recon"
+                placeholder={tr("lab-recon")}
               />
             </div>
             <div>
-              <label className="label" htmlFor="wf-desc">Description</label>
+              <label className="label" htmlFor="wf-desc">{tr("Description")}</label>
               <input
                 id="wf-desc"
                 className="input"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Recon then port scan"
+                placeholder={tr("Recon then port scan")}
               />
             </div>
           </div>
 
           {/* Step builder */}
           <div className="rounded-lg border border-slate-200 p-4">
-            <div className="mb-3 text-sm font-medium text-slate-700">Add step</div>
+            <div className="mb-3 text-sm font-medium text-slate-700">{tr("Add step")}</div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label" htmlFor="step-plugin">Scanner</label>
+                <label className="label" htmlFor="step-plugin">{tr("Scanner")}</label>
                 <select
                   id="step-plugin"
                   className="input"
                   value={stepPlugin}
                   onChange={(e) => setStepPlugin(e.target.value)}
                 >
-                  <option value="">Select…</option>
+                  <option value="">{tr("Select…")}</option>
                   {plugins.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -289,28 +293,28 @@ function CreateWorkflowModal({ onClose }: { onClose: () => void }) {
                 </select>
               </div>
               <div>
-                <label className="label" htmlFor="step-label">Label (optional)</label>
+                <label className="label" htmlFor="step-label">{tr("Label (optional)")}</label>
                 <input
                   id="step-label"
                   className="input"
                   value={stepLabel}
                   onChange={(e) => setStepLabel(e.target.value)}
-                  placeholder="quick scan"
+                  placeholder={tr("quick scan")}
                 />
               </div>
             </div>
             <div className="mt-3">
-              <label className="label" htmlFor="step-inputs">Inputs (JSON)</label>
+              <label className="label" htmlFor="step-inputs">{tr("Inputs (JSON)")}</label>
               <textarea
                 id="step-inputs"
                 className="input min-h-[64px] font-mono text-xs"
                 value={stepInputs}
                 onChange={(e) => setStepInputs(e.target.value)}
-                placeholder='{"target": "127.0.0.1"}'
+                placeholder={tr("{\"target\": \"127.0.0.1\"}")}
               />
             </div>
             <button className="btn-secondary mt-3 text-xs" onClick={addStep} disabled={!stepPlugin}>
-              <Plus className="h-3.5 w-3.5" /> Add step
+              <Plus className="h-3.5 w-3.5" /> {tr("Add step")}
             </button>
           </div>
 
@@ -344,10 +348,10 @@ function CreateWorkflowModal({ onClose }: { onClose: () => void }) {
 
           <div className="flex justify-end gap-2">
             <button className="btn-secondary" onClick={onClose}>
-              Cancel
+              {tr("Cancel")}
             </button>
             <button className="btn-primary" onClick={save}>
-              Create workflow
+              {tr("Create workflow")}
             </button>
           </div>
         </div>

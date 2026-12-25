@@ -2,6 +2,7 @@
 // editor (rendered from each plugin's declarative manifest).
 
 import type { PluginField } from '@/api/types'
+import { useI18n } from '@/i18n'
 
 export function FieldInput({
   field,
@@ -12,6 +13,7 @@ export function FieldInput({
   value: string | boolean | undefined
   onChange: (v: string | boolean) => void
 }) {
+  const { t: tr } = useI18n()
   const wide = field.type === 'text' || field.type === 'select'
   return (
     <div className={wide ? 'sm:col-span-2' : undefined}>
@@ -28,7 +30,7 @@ export function FieldInput({
             checked={typeof value === 'boolean' ? value : false}
             onChange={(e) => onChange(e.target.checked)}
           />
-          <span className="text-sm text-slate-600">{field.help ?? 'Enabled'}</span>
+          <span className="text-sm text-slate-600">{field.help ?? tr('Enabled')}</span>
         </label>
       ) : field.type === 'select' ? (
         <select

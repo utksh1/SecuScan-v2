@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -17,6 +18,7 @@ import { relativeTime, SEVERITY_ORDER, SEVERITY_DOT } from '@/utils/format'
 import { useWorkspace } from '@/auth/WorkspaceContext'
 
 export function DashboardPage() {
+  const { t: tr } = useI18n()
   const { scopeParam } = useWorkspace()
   const { data, isLoading, error } = useQuery({
     queryKey: ['dashboard', scopeParam],
@@ -25,8 +27,8 @@ export function DashboardPage() {
     refetchInterval: 10_000,
   })
 
-  if (isLoading) return <Spinner label="Loading dashboard…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading dashboard…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
   if (!data) return null
 
   const sevTotal =
@@ -42,14 +44,14 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           icon={<ListChecks className="h-5 w-5" />}
-          label="Total tasks"
+          label={tr('Total tasks')}
           value={data.tasks.total}
           sub={`${data.tasks.running} running · ${data.tasks.queued} queued`}
           to="/tasks"
         />
         <StatCard
           icon={<ShieldAlert className="h-5 w-5" />}
-          label="Critical + High"
+          label={tr('Critical + High')}
           value={data.findings.critical + data.findings.high}
           sub={`${data.findings.new} awaiting triage`}
           tone={data.findings.critical + data.findings.high > 0 ? 'danger' : 'ok'}
@@ -57,14 +59,14 @@ export function DashboardPage() {
         />
         <StatCard
           icon={<Blocks className="h-5 w-5" />}
-          label="Scanners available"
+          label={tr('Scanners available')}
           value={`${data.plugins.available}/${data.plugins.total}`}
           sub={`${data.plugins.enabled} enabled`}
           to="/scanners"
         />
         <StatCard
           icon={<Activity className="h-5 w-5" />}
-          label="Findings total"
+          label={tr('Findings total')}
           value={sevTotal}
           sub={`${data.workflows_total} workflow(s) · ${data.users_total} user(s)`}
           to="/findings"
@@ -74,10 +76,10 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         {/* Severity distribution */}
         <div className="card p-5">
-          <h2 className="mb-4 text-sm font-semibold text-slate-700">Findings by severity</h2>
+          <h2 className="mb-4 text-sm font-semibold text-slate-700">{tr("Findings by severity")}</h2>
           {sevTotal === 0 ? (
             <p className="py-6 text-center text-sm text-slate-400">
-              No findings yet — run your first scan.
+              {tr("No findings yet — run your first scan.")}
             </p>
           ) : (
             <div className="space-y-2.5">
@@ -108,20 +110,20 @@ export function DashboardPage() {
         {/* Recent tasks */}
         <div className="card xl:col-span-2">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-            <h2 className="text-sm font-semibold text-slate-700">Recent tasks</h2>
+            <h2 className="text-sm font-semibold text-slate-700">{tr("Recent tasks")}</h2>
             <Link to="/tasks" className="btn-ghost text-xs">
-              View all <ArrowRight className="h-3.5 w-3.5" />
+              {tr("View all")} <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
           {data.recent_tasks.length === 0 ? (
             <div className="p-5">
               <EmptyState
                 icon={<ShieldCheck className="h-8 w-8" />}
-                title="No tasks yet"
+                title={tr("No tasks yet")}
                 description="Start your first scan from the scanner catalog."
                 action={
                   <Link to="/tasks/new" className="btn-primary">
-                    <CirclePlus className="h-4 w-4" /> New task
+                    <CirclePlus className="h-4 w-4" /> {tr("New task")}
                   </Link>
                 }
               />
@@ -130,10 +132,10 @@ export function DashboardPage() {
             <table className="w-full">
               <thead className="border-b border-slate-100 bg-slate-50/60">
                 <tr>
-                  <th className="th">Scanner</th>
-                  <th className="th">Target</th>
-                  <th className="th">Status</th>
-                  <th className="th">Created</th>
+                  <th className="th">{tr("Scanner")}</th>
+                  <th className="th">{tr("Target")}</th>
+                  <th className="th">{tr("Status")}</th>
+                  <th className="th">{tr("Created")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -169,10 +171,10 @@ export function DashboardPage() {
             <ShieldAlert className="h-5 w-5 text-amber-600" />
             <div>
               <div className="text-sm font-semibold text-amber-900">
-                {data.findings.new} finding(s) awaiting triage
+                {data.findings.new} {tr("finding(s) awaiting triage")}
               </div>
               <div className="text-xs text-amber-700">
-                Review and classify them as confirmed, false positive, or accepted risk.
+                {tr("Review and classify them as confirmed, false positive, or accepted risk.")}
               </div>
             </div>
           </div>

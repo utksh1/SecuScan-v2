@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -13,6 +14,7 @@ import { useWorkspace } from '@/auth/WorkspaceContext'
 const STATUSES: (TaskStatus | 'all')[] = ['all', 'queued', 'running', 'completed', 'failed', 'cancelled']
 
 export function TasksPage() {
+  const { t: tr } = useI18n()
   const { scopeParam } = useWorkspace()
   const [params, setParams] = useSearchParams()
   const qc = useQueryClient()
@@ -76,8 +78,8 @@ export function TasksPage() {
 
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
 
-  if (isLoading) return <Spinner label="Loading tasks…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading tasks…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   const items = data?.items ?? []
 
@@ -88,7 +90,7 @@ export function TasksPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             className="input pl-9"
-            placeholder="Search target or scanner…"
+            placeholder={tr("Search target or scanner…")}
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
           />
@@ -119,7 +121,7 @@ export function TasksPage() {
       {actionError && <ErrorNote message={actionError} />}
       {items.length === 0 ? (
         <EmptyState
-          title="No tasks found"
+          title={tr("No tasks found")}
           description="Tasks you start will appear here with live status and findings."
         />
       ) : (
@@ -127,13 +129,13 @@ export function TasksPage() {
           <table className="w-full min-w-[820px]">
             <thead className="border-b border-slate-100 bg-slate-50/60">
               <tr>
-                <th className="th">Scanner</th>
-                <th className="th">Target</th>
-                <th className="th">Status</th>
-                <th className="th">Findings</th>
-                <th className="th">Created</th>
-                <th className="th">Duration</th>
-                <th className="th text-right">Actions</th>
+                <th className="th">{tr("Scanner")}</th>
+                <th className="th">{tr("Target")}</th>
+                <th className="th">{tr("Status")}</th>
+                <th className="th">{tr("Findings")}</th>
+                <th className="th">{tr("Created")}</th>
+                <th className="th">{tr("Duration")}</th>
+                <th className="th text-right">{tr("Actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -150,7 +152,7 @@ export function TasksPage() {
                         {t.plugin_name}
                       </Link>
                       {t.workflow_run_id && (
-                        <span className="ml-2 chip bg-violet-50 text-violet-600">workflow</span>
+                        <span className="ml-2 chip bg-violet-50 text-violet-600">{tr("workflow")}</span>
                       )}
                     </td>
                     <td className="td max-w-[240px] truncate font-mono text-xs text-slate-500">
@@ -171,7 +173,7 @@ export function TasksPage() {
                         {active && canMutate && (
                           <button
                             className="btn-ghost px-2 py-1 text-xs"
-                            title="Cancel"
+                            title={tr("Cancel")}
                             onClick={() => cancelMut.mutate(t.id)}
                           >
                             <Ban className="h-3.5 w-3.5" />
@@ -180,7 +182,7 @@ export function TasksPage() {
                         {!active && canMutate && (
                           <button
                             className="btn-ghost px-2 py-1 text-xs"
-                            title="Retry"
+                            title={tr("Retry")}
                             onClick={() => retryMut.mutate(t.id)}
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -196,19 +198,19 @@ export function TasksPage() {
                                   setConfirmDelete(null)
                                 }}
                               >
-                                Confirm
+                                {tr("Confirm")}
                               </button>
                               <button
                                 className="btn-ghost px-2 py-1 text-xs"
                                 onClick={() => setConfirmDelete(null)}
                               >
-                                No
+                                {tr("No")}
                               </button>
                             </span>
                           ) : (
                             <button
                               className="btn-ghost px-2 py-1 text-xs text-slate-400 hover:text-rose-600"
-                              title="Delete"
+                              title={tr("Delete")}
                               onClick={() => setConfirmDelete(t.id)}
                             >
                               <Trash2 className="h-3.5 w-3.5" />

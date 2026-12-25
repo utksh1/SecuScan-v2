@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useEffect, useState } from 'react'
 import {
   useInfiniteQuery,
@@ -26,6 +27,7 @@ function fixed(): AnalystStatus {
 }
 
 export function FindingsPage() {
+  const { t: tr } = useI18n()
   const { scopeParam } = useWorkspace()
   const [params, setParams] = useSearchParams()
   const qc = useQueryClient()
@@ -153,8 +155,8 @@ export function FindingsPage() {
     setParams(next, { replace: true })
   }
 
-  if (isLoading) return <Spinner label="Loading findings…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading findings…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   const items = (data?.pages ?? []).flatMap((p) => p.items)
   const total = data?.pages[0]?.total ?? 0
@@ -175,7 +177,7 @@ export function FindingsPage() {
           className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm text-white"
           data-testid="bulk-toolbar"
         >
-          <span className="font-medium">{selected.size} selected</span>
+          <span className="font-medium">{selected.size} {tr("selected")}</span>
           <button
             type="button"
             className="rounded-md bg-blue-600 px-2 py-1 text-xs font-medium hover:bg-blue-500 disabled:opacity-50"
@@ -188,12 +190,12 @@ export function FindingsPage() {
               navigate(`/reports/new?${params.toString()}`)
             }}
           >
-            Build report from selection
+            {tr("Build report from selection")}
           </button>
           <select
             className="rounded-md bg-slate-800 px-2 py-1 text-xs ring-1 ring-slate-600"
             defaultValue=""
-            aria-label="Bulk triage status"
+            aria-label={tr("Bulk triage status")}
             onChange={(e) => {
               const st = e.target.value as AnalystStatus
               if (!st) return
@@ -201,7 +203,7 @@ export function FindingsPage() {
               e.target.value = ''
             }}
           >
-            <option value="">Set triage status…</option>
+            <option value="">{tr("Set triage status…")}</option>
             {TRIAGE.map((t) => (
               <option key={t} value={t}>
                 {ANALYST_STATUS_LABEL[t]}
@@ -210,14 +212,14 @@ export function FindingsPage() {
           </select>
           {bulkMut.error && (
             <span className="text-xs text-rose-300">
-              {bulkMut.error instanceof Error ? bulkMut.error.message : 'bulk triage failed'}
+              {bulkMut.error instanceof Error ? bulkMut.error.message : tr('bulk triage failed')}
             </span>
           )}
           <button
             className="ml-auto rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800"
             onClick={() => setSelected(new Set())}
           >
-            Clear selection
+            {tr("Clear selection")}
           </button>
         </div>
       )}
@@ -226,7 +228,7 @@ export function FindingsPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             className="input pl-9"
-            placeholder="Search title or description…"
+            placeholder={tr("Search title or description…")}
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
           />
@@ -256,9 +258,9 @@ export function FindingsPage() {
             else next.delete('analyst_status')
             setParams(next, { replace: true })
           }}
-          aria-label="Triage status"
+          aria-label={tr("Triage status")}
         >
-          <option value="">All triage states</option>
+          <option value="">{tr("All triage states")}</option>
           {TRIAGE.map((t) => (
             <option key={t} value={t}>
               {ANALYST_STATUS_LABEL[t]}
@@ -268,12 +270,12 @@ export function FindingsPage() {
       </div>
 
       <div className="text-xs text-slate-400">
-        {total} finding(s){items.length < total && ` · showing first ${items.length}`}
+        {total} {tr("finding(s)")}{items.length < total && ` · showing first ${items.length}`}
       </div>
 
       {items.length === 0 ? (
         <EmptyState
-          title="No findings match"
+          title={tr("No findings match")}
           description="Adjust the filters, or run more scans to collect findings."
         />
       ) : (
@@ -290,14 +292,14 @@ export function FindingsPage() {
                       if (items.every((i) => selected.has(i.id))) setSelected(new Set())
                       else setSelected(new Set(items.map((i) => i.id)))
                     }}
-                    aria-label="Select all findings on this page"
+                    aria-label={tr("Select all findings on this page")}
                   />
                 </th>
-                <th className="th">Severity</th>
-                <th className="th">Finding</th>
-                <th className="th">Type</th>
-                <th className="th">Scanner</th>
-                <th className="th">Triage</th>
+                <th className="th">{tr("Severity")}</th>
+                <th className="th">{tr("Finding")}</th>
+                <th className="th">{tr("Type")}</th>
+                <th className="th">{tr("Scanner")}</th>
+                <th className="th">{tr("Triage")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -344,7 +346,7 @@ export function FindingsPage() {
             disabled={isFetchingNextPage}
             data-testid="load-more"
           >
-            {isFetchingNextPage ? 'Loading…' : `Load more (${total - items.length} remaining)`}
+            {isFetchingNextPage ? tr('Loading…') : `Load more (${total - items.length} remaining)`}
           </button>
         </div>
       )}
@@ -375,6 +377,7 @@ function FindingTableEntry({
   onSelect: () => void
   onOverride: (severity: string | '') => void
 }) {
+  const { t: tr } = useI18n()
   const [open, setOpen] = useState(false)
   // Max-Parity Sprint 1.1 — false-positive marking collects an optional
   // justification for the FP-memory audit trail, and the expanded row
@@ -417,7 +420,7 @@ function FindingTableEntry({
         <td className="td">
           <SeverityBadge severity={f.severity_override ?? f.severity} />
           {f.severity_override && (
-            <div className="mt-0.5 text-[10px] text-slate-400">scanner: {f.severity}</div>
+            <div className="mt-0.5 text-[10px] text-slate-400">{tr("scanner:")} {f.severity}</div>
           )}
         </td>
         <td className="td max-w-[420px]">
@@ -449,7 +452,7 @@ function FindingTableEntry({
               value={f.analyst_status}
               disabled={!canTriage}
               onChange={(e) => handleStatusChange(e.target.value as AnalystStatus)}
-              aria-label="Triage"
+              aria-label={tr("Triage")}
             >
               {TRIAGE.map((t) => (
                 <option key={t} value={t}>
@@ -461,11 +464,11 @@ function FindingTableEntry({
               <span
                 className="inline-flex items-center gap-1.5"
                 role="group"
-                aria-label="False-positive reason controls"
+                aria-label={tr("False-positive reason controls")}
               >
                 <input
                   className="input w-44 px-2 py-1 text-xs"
-                  placeholder="Why is this a false positive?"
+                  placeholder={tr("Why is this a false positive?")}
                   value={fpReason}
                   autoFocus
                   onChange={(e) => setFpReason(e.target.value)}
@@ -476,19 +479,19 @@ function FindingTableEntry({
                     }
                     if (e.key === 'Escape') setFpPromptOpen(false)
                   }}
-                  aria-label="False-positive reason"
+                  aria-label={tr("False-positive reason")}
                 />
                 <button
                   type="button"
                   className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-xs font-medium text-white hover:bg-slate-700"
-                  title="Mark as false positive (recorded in FP memory)"
+                  title={tr("Mark as false positive (recorded in FP memory)")}
                   onClick={() => {
                     setFpPromptOpen(false)
                     onTriage('false_positive', fpReason.trim() || undefined)
                   }}
                 >
                   <Ban className="h-3.5 w-3.5" />
-                  Mark FP
+                  {tr("Mark FP")}
                 </button>
               </span>
             )}
@@ -502,10 +505,10 @@ function FindingTableEntry({
                 )}
                 disabled={sniperPending}
                 onClick={onSnipe}
-                title="Launch Sniper Auto-Exploiter against this finding"
+                title={tr("Launch Sniper Auto-Exploiter against this finding")}
               >
                 <Zap className="h-3.5 w-3.5" />
-                Sniper
+                {tr("Sniper")}
               </button>
             )}
           </div>
@@ -522,11 +525,10 @@ function FindingTableEntry({
                 className="mb-3 rounded-md bg-slate-100 px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200"
                 data-testid="fp-audit"
               >
-                <span className="font-semibold">False-positive memory:</span>{' '}
-                marked by <span className="font-medium">{fp.decided_by_email}</span> on{' '}
+                <span className="font-semibold">{tr("False-positive memory:")}</span>{' '}
+                {tr("marked by")} <span className="font-medium">{fp.decided_by_email}</span> {tr("on")}{' '}
                 {new Date(fp.decided_at).toLocaleString()}
-                {fp.reason ? ` — “${fp.reason}”` : ''}. Re-scans of this target will
-                auto-suppress this finding until it is re-triaged.
+                {fp.reason ? ` — “${fp.reason}”` : ''}{tr(". Re-scans of this target will auto-suppress this finding until it is re-triaged.")}
               </div>
             )}
             {(f.cve || f.cvss_v3 || f.cwe || f.owasp || f.epss_score || f.cisa_kev) && (
@@ -535,13 +537,13 @@ function FindingTableEntry({
                   <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-white">
                     {f.cve}
                     {f.cisa_kev && (
-                      <span className="ml-1 rounded bg-red-600 px-1">KEV</span>
+                      <span className="ml-1 rounded bg-red-600 px-1">{tr("KEV")}</span>
                     )}
                   </span>
                 )}
                 {f.cvss_v3 !== null && f.cvss_v3 !== undefined && (
                   <span className="rounded bg-orange-100 px-2 py-0.5 text-orange-800 ring-1 ring-orange-200">
-                    CVSS {f.cvss_v3.toFixed(1)}
+                    {tr("CVSS")} {f.cvss_v3.toFixed(1)}
                     {f.cvss_vector ? ` (${f.cvss_vector})` : ''}
                   </span>
                 )}
@@ -557,7 +559,7 @@ function FindingTableEntry({
                 )}
                 {f.epss_score !== null && f.epss_score !== undefined && (
                   <span className="rounded bg-sky-100 px-2 py-0.5 text-sky-800 ring-1 ring-sky-200">
-                    EPSS {(f.epss_score * 100).toFixed(1)}%
+                    {tr("EPSS")} {(f.epss_score * 100).toFixed(1)}%
                     {f.epss_percentile
                       ? ` (p${Math.round(f.epss_percentile * 100)})`
                       : ''}
@@ -566,31 +568,31 @@ function FindingTableEntry({
               </div>
             )}
             <div className="grid gap-4 md:grid-cols-3">
-              <DetailBlock label="Description">{f.description || '—'}</DetailBlock>
-              <DetailBlock label="Evidence">
+              <DetailBlock label={tr("Description")}>{f.description || '—'}</DetailBlock>
+              <DetailBlock label={tr("Evidence")}>
                 <pre className="overflow-x-auto rounded bg-slate-900 p-2.5 font-mono text-xs text-slate-200">
                   {f.proof || '—'}
                 </pre>
               </DetailBlock>
-              <DetailBlock label="Remediation">{f.remediation || '—'}</DetailBlock>
+              <DetailBlock label={tr("Remediation")}>{f.remediation || '—'}</DetailBlock>
             </div>
             <EvidenceViewer findingId={f.id} enabled={open} />
             {f.url && (
               <div className="mt-2 text-xs text-slate-500">
-                URL: <span className="font-mono">{f.url}</span>
+                {tr("URL:")} <span className="font-mono">{f.url}</span>
               </div>
             )}
             {canTriage && (
               <div className="mt-3 flex items-center gap-2 text-xs">
-                <span className="text-slate-500">Severity override:</span>
+                <span className="text-slate-500">{tr("Severity override:")}</span>
                 <select
                   className="input w-auto px-2 py-1"
                   value={f.severity_override ?? ''}
                   onChange={(e) => onOverride(e.target.value)}
-                  aria-label="Severity override"
+                  aria-label={tr("Severity override")}
                   data-testid="severity-override"
                 >
-                  <option value="">— scanner value —</option>
+                  <option value="">{tr("— scanner value —")}</option>
                   {SEVERITIES.map((sv) => (
                     <option key={sv} value={sv}>
                       {sv}
@@ -599,12 +601,12 @@ function FindingTableEntry({
                 </select>
                 {f.severity_original && f.severity_override && (
                   <span className="text-slate-400">
-                    scanner reported {f.severity_original}
+                    {tr("scanner reported")} {f.severity_original}
                   </span>
                 )}
                 {f.triage_by && f.triage_at && (
                   <span className="text-slate-400">
-                    last triage by {f.triage_by} at{' '}
+                    {tr("last triage by")} {f.triage_by} {tr("at")}{' '}
                     {new Date(f.triage_at).toLocaleString()}
                     {f.triage_reason ? ` — “${f.triage_reason}”` : ''}
                   </span>

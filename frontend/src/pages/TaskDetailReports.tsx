@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Per-task Reports tab: instant downloads, background job generation with
 // severity filter + signed webhook callback, and this task's job history.
 
@@ -18,6 +19,7 @@ const SEVERITIES = [
 ]
 
 export function TaskReportsPanel({ taskId }: { taskId: string }) {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const [format, setFormat] = useState<string>('pdf')
   const [severity, setSeverity] = useState('')
@@ -67,10 +69,10 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
     <div className="space-y-4">
       {/* Instant (synchronous) downloads */}
       <div className="card p-5">
-        <h3 className="text-sm font-semibold text-slate-800">Instant download</h3>
+        <h3 className="text-sm font-semibold text-slate-800">{tr("Instant download")}</h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          Rendered on the spot from this task's current findings
-          {severity && <> — severity filter <span className="font-medium">{severity}+</span> applied</>}.
+          {tr("Rendered on the spot from this task's current findings")}
+          {severity && <> {tr("— severity filter")} <span className="font-medium">{severity}+</span> {tr("applied")}</>}.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           {FORMATS.map((f) => (
@@ -87,10 +89,9 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
 
       {/* Background job generation */}
       <div className="card p-5">
-        <h3 className="text-sm font-semibold text-slate-800">Generate in background</h3>
+        <h3 className="text-sm font-semibold text-slate-800">{tr("Generate in background")}</h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          Queues a report job (waiting → rendering → finished) — useful for large
-          result sets or when you want a webhook notification on completion.
+          {tr("Queues a report job (waiting → rendering → finished) — useful for large result sets or when you want a webhook notification on completion.")}
         </p>
         <form
           className="mt-3 flex flex-wrap items-end gap-3"
@@ -100,7 +101,7 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
           }}
         >
           <label className="flex flex-col gap-1 text-xs text-slate-500">
-            Format
+            {tr("Format")}
             <select
               className="input !w-32"
               value={format}
@@ -114,7 +115,7 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
             </select>
           </label>
           <label className="flex flex-col gap-1 text-xs text-slate-500">
-            Severity filter
+            {tr("Severity filter")}
             <select
               className="input !w-40"
               value={severity}
@@ -133,7 +134,7 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
             onClick={() => setShowWebhook((v) => !v)}
           >
             <Webhook className="h-3.5 w-3.5" />
-            Webhook {showWebhook ? 'on' : 'off'}
+            {tr("Webhook")} {tr(showWebhook ? 'enabled' : 'disabled')}
           </button>
           <button
             type="submit"
@@ -141,28 +142,28 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
             disabled={createJob.isPending}
           >
             <Zap className="h-3.5 w-3.5" />
-            {createJob.isPending ? 'Queueing…' : 'Queue report job'}
+            {createJob.isPending ? tr('Queueing…') : tr('Queue report job')}
           </button>
         </form>
 
         {showWebhook && (
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs text-slate-500">
-              Callback URL (https://…)
+              {tr("Callback URL (https://…)")}
               <input
                 className="input"
                 type="url"
-                placeholder="https://example.com/hooks/secuscan"
+                placeholder={tr("https://example.com/hooks/secuscan")}
                 value={webhookUrl}
                 onChange={(e) => setWebhookUrl(e.target.value)}
               />
             </label>
             <label className="flex flex-col gap-1 text-xs text-slate-500">
-              Signing secret (HMAC-SHA256, sent as X-SecuScan-Signature)
+              {tr("Signing secret (HMAC-SHA256, sent as X-SecuScan-Signature)")}
               <input
                 className="input"
                 type="password"
-                placeholder="whsec_…"
+                placeholder={tr("whsec_…")}
                 value={webhookSecret}
                 onChange={(e) => setWebhookSecret(e.target.value)}
               />
@@ -180,13 +181,13 @@ export function TaskReportsPanel({ taskId }: { taskId: string }) {
       {/* Job history */}
       <div className="card">
         <div className="border-b border-slate-100 px-5 py-3">
-          <h3 className="text-sm font-semibold text-slate-800">Report jobs for this task</h3>
+          <h3 className="text-sm font-semibold text-slate-800">{tr("Report jobs for this task")}</h3>
         </div>
         {jobsQuery.isLoading ? (
-          <p className="px-4 py-8 text-center text-sm text-slate-500">Loading jobs…</p>
+          <p className="px-4 py-8 text-center text-sm text-slate-500">{tr("Loading jobs…")}</p>
         ) : jobsQuery.error ? (
           <p className="px-4 py-8 text-center text-sm text-rose-600">
-            {jobsQuery.error instanceof Error ? jobsQuery.error.message : 'Failed to load jobs'}
+            {jobsQuery.error instanceof Error ? jobsQuery.error.message : tr('Failed to load jobs')}
           </p>
         ) : (
           <ReportJobsTable jobs={jobsQuery.data?.items ?? []} showTask={false} />

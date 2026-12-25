@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Sniper Auto-Exploiter: finding-driven exploit chains. Runs are launched
 // from the Findings page ("Sniper" action); this page tracks every run's
 // step-by-step progress and the final proof.
@@ -13,6 +14,7 @@ import { useAuth } from '@/auth/AuthContext'
 import { cn, formatDate } from '@/utils/format'
 
 function OutcomeBadge({ outcome }: { outcome?: SniperRun['outcome'] }) {
+  const { t: tr } = useI18n()
   if (!outcome) return null
   return (
     <span
@@ -23,7 +25,7 @@ function OutcomeBadge({ outcome }: { outcome?: SniperRun['outcome'] }) {
         outcome === 'inconclusive' && 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
       )}
     >
-      {outcome === 'proven' ? 'exploit proven' : outcome.replace('_', ' ')}
+      {outcome === 'proven' ? tr('exploit proven') : tr(outcome.replace('_', ' '))}
     </span>
   )
 }
@@ -49,6 +51,7 @@ function RunStatusBadge({ status }: { status: SniperRun['status'] }) {
 }
 
 export function SniperPage() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { user } = useAuth()
   const [openId, setOpenId] = useState<string | null>(null)
@@ -68,8 +71,8 @@ export function SniperPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['sniper-runs'] }),
   })
 
-  if (isLoading) return <Spinner label="Loading sniper runs…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading sniper runs…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   const runs = data?.items ?? []
   const canCancel = user?.role === 'admin' || user?.role === 'scanner'
@@ -79,20 +82,17 @@ export function SniperPage() {
       <div className="flex items-start gap-3">
         <Zap className="mt-1 h-6 w-6 shrink-0 text-brand-600" />
         <div>
-          <h2 className="text-lg font-semibold text-slate-800">Sniper Auto-Exploiter</h2>
+          <h2 className="text-lg font-semibold text-slate-800">{tr("Sniper Auto-Exploiter")}</h2>
           <p className="text-sm text-slate-500">
-            Turn a finding into a validated exploit: Sniper picks a chain of exploit steps for the
-            finding's category (SQL → sqlmap enumeration → hash extraction; XSS → OOB callback;
-            …), executes them as real consented tasks, and upgrades the source finding with proof
-            when impact is confirmed. Launch runs from the{' '}
-            <Link to="/findings" className="text-brand-700 hover:underline">Findings</Link> page.
+            {tr("Turn a finding into a validated exploit: Sniper picks a chain of exploit steps for the finding's category (SQL → sqlmap enumeration → hash extraction; XSS → OOB callback; …), executes them as real consented tasks, and upgrades the source finding with proof when impact is confirmed. Launch runs from the")}{' '}
+            <Link to="/findings" className="text-brand-700 hover:underline">{tr("Findings")}</Link> {tr("page.")}
           </p>
         </div>
       </div>
 
       {runs.length === 0 ? (
         <EmptyState
-          title="No sniper runs yet"
+          title={tr("No sniper runs yet")}
           description="Open a finding and press “Run Sniper” to start an exploit chain against its target."
         />
       ) : (
@@ -114,7 +114,7 @@ export function SniperPage() {
                     {r.target ? <span className="ml-2 font-mono text-xs text-slate-400">{r.target}</span> : null}
                   </span>
                   <span className="hidden text-xs text-slate-400 sm:block">
-                    {r.steps?.length ?? 0} step(s) · {formatDate(r.created_at)}
+                    {r.steps?.length ?? 0} {tr("step(s) ·")} {formatDate(r.created_at)}
                   </span>
                 </button>
                 {open && (
@@ -142,12 +142,12 @@ export function SniperPage() {
                             {s.status}
                           </span>
                           {typeof s.findings_count === 'number' && s.findings_count > 0 && (
-                            <span className="text-xs text-slate-500">{s.findings_count} finding(s)</span>
+                            <span className="text-xs text-slate-500">{s.findings_count} {tr("finding(s)")}</span>
                           )}
                           {s.error && <span className="text-xs text-rose-600">{s.error}</span>}
                           {s.task_id && (
                             <Link to={`/tasks/${s.task_id}`} className="text-xs text-brand-700 hover:underline">
-                              view task
+                              {tr("view task")}
                             </Link>
                           )}
                         </li>
@@ -156,7 +156,7 @@ export function SniperPage() {
                     {r.proof && (
                       <div>
                         <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                          Proof
+                          {tr("Proof")}
                         </div>
                         <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-3 font-mono text-xs text-slate-200">
                           {r.proof}
@@ -164,7 +164,7 @@ export function SniperPage() {
                       </div>
                     )}
                     <div className="flex items-center gap-3 text-xs text-slate-400">
-                      {r.finished_at && <span>finished {formatDate(r.finished_at)}</span>}
+                      {r.finished_at && <span>{tr("finished")} {formatDate(r.finished_at)}</span>}
                       {canCancel && (r.status === 'running' || r.status === 'queued') && (
                         <button
                           className="btn-ghost px-2 py-1 text-xs text-rose-600 hover:bg-rose-50"
@@ -174,7 +174,7 @@ export function SniperPage() {
                             cancelMut.mutate(r.id)
                           }}
                         >
-                          <XCircle className="h-3.5 w-3.5" /> Cancel run
+                          <XCircle className="h-3.5 w-3.5" /> {tr("Cancel run")}
                         </button>
                       )}
                     </div>

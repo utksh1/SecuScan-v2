@@ -1,26 +1,28 @@
+import { useI18n } from '@/i18n'
 import { useQuery } from '@tanstack/react-query'
 import { request } from '@/api/client'
 import type { FindingEvidence } from '@/api/types'
 import { ErrorNote } from '@/components/ui'
 
 export function EvidenceViewer({ findingId, enabled = true }: { findingId: string; enabled?: boolean }) {
+  const { t: tr } = useI18n()
   const evidence = useQuery({
     queryKey: ['finding-evidence', findingId],
     queryFn: () => request<{ items: FindingEvidence[] }>(`/findings/${findingId}/evidence`),
     enabled,
   })
   if (!enabled || evidence.isLoading) return null
-  if (evidence.error) return <ErrorNote message="Structured evidence could not be loaded." />
+  if (evidence.error) return <ErrorNote message={tr('Structured evidence could not be loaded.')} />
   if ((evidence.data?.items?.length ?? 0) === 0) return null
 
   return (
     <section className="mt-3">
-      <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Structured evidence</div>
+      <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{tr("Structured evidence")}</div>
       <div className="space-y-2">
         {(evidence.data?.items ?? []).map((item) => (
           <details key={item.id} className="rounded-lg border border-slate-200 bg-white p-3">
             <summary className="cursor-pointer text-xs font-medium text-slate-600">
-              {item.evidence_type.replaceAll('_', ' ')} · SHA-256 {item.content_sha256.slice(0, 16)}…
+              {item.evidence_type.replaceAll('_', ' ')} {tr("· SHA-256")} {item.content_sha256.slice(0, 16)}…
             </summary>
             {item.evidence_type === 'http_pair' ? (
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -48,6 +50,7 @@ export function EvidenceViewer({ findingId, enabled = true }: { findingId: strin
 }
 
 function Screenshot({ content }: { content: Record<string, unknown> }) {
+  const { t: tr } = useI18n()
   const raw = typeof content === 'string'
     ? content
     : String(content.data_url ?? content.base64 ?? '')
@@ -59,8 +62,8 @@ function Screenshot({ content }: { content: Record<string, unknown> }) {
   return (
     <div className="mt-3">
       {src
-        ? <img className="max-h-[560px] max-w-full rounded border border-slate-200" src={src} alt="Finding evidence screenshot" />
-        : <p className="text-xs text-slate-500">Screenshot data is not in a supported image format.</p>}
+        ? <img className="max-h-[560px] max-w-full rounded border border-slate-200" src={src} alt={tr("Finding evidence screenshot")} />
+        : <p className="text-xs text-slate-500">{tr("Screenshot data is not in a supported image format.")}</p>}
     </div>
   )
 }
