@@ -36,6 +36,7 @@ pub fn job_to_json(j: &ReportJobRow) -> serde_json::Value {
         "task_ids": serde_json::from_str::<Vec<String>>(&j.task_ids_json).unwrap_or_else(|_| vec![j.task_id.clone()]),
         "format": j.format,
         "severity_filter": j.severity_filter,
+        "executive": j.executive != 0,
         "status": j.status,
         "error": j.error,
         "file_bytes": j.file_bytes,
@@ -162,7 +163,8 @@ async fn render_job(state: &SharedState, job: &ReportJobRow) -> Result<(String, 
         .collect();
 
     let brand = reports_render::load_branding(&state.db).await;
-    let rendered = reports_render::render(&task, &owned, &job.format, &brand)?;
+    let rendered =
+        reports_render::render_with_mode(&task, &owned, &job.format, &brand, job.executive != 0)?;
 
     let dir = &state.config.reports_dir;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create reports dir: {e}"))?;

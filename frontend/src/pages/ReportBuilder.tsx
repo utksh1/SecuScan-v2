@@ -13,6 +13,7 @@ export function ReportBuilderPage() {
   const [selected, setSelected] = useState<string[]>([])
   const [format, setFormat] = useState('pdf')
   const [severity, setSeverity] = useState('')
+  const [executive, setExecutive] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const tasks = useQuery({
     queryKey: ['report-builder-tasks'],
@@ -24,7 +25,7 @@ export function ReportBuilderPage() {
     refetchInterval: (q) => q.state.data?.items.some((j) => j.status === 'waiting' || j.status === 'in_progress') ? 2000 : false,
   })
   const create = useMutation({
-    mutationFn: () => reportApi.createAggregate({ task_ids: selected, format, severity: severity || undefined }),
+    mutationFn: () => reportApi.createAggregate({ task_ids: selected, format, severity: severity || undefined, executive }),
     onSuccess: () => {
       setError(null)
       setSelected([])
@@ -50,6 +51,7 @@ export function ReportBuilderPage() {
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">Format<select className="input mt-1 block" value={format} onChange={(e) => setFormat(e.target.value)}>{FORMATS.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}</select></label>
         <label className="text-sm">Minimum severity<select className="input mt-1 block" value={severity} onChange={(e) => setSeverity(e.target.value)}><option value="">All findings</option>{['low', 'medium', 'high', 'critical'].map((s) => <option key={s} value={s}>{s} and above</option>)}</select></label>
+        <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" checked={executive} onChange={(e) => setExecutive(e.target.checked)} /> Executive summary</label>
         <button className="btn-primary" disabled={!selected.length || create.isPending} onClick={() => create.mutate()}><FilePlus2 className="h-4 w-4" /> Queue report ({selected.length})</button>
         <Link className="btn-secondary" to="/reports">Report history</Link>
       </div>

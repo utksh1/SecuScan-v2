@@ -242,7 +242,7 @@ export const reportApi = {
       webhook_secret?: string
     },
   ) => request<ReportJob>(`/tasks/${taskId}/reports`, { method: 'POST', body }),
-  createAggregate: (body: { task_ids: string[]; format: string; severity?: string }) =>
+  createAggregate: (body: { task_ids: string[]; format: string; severity?: string; executive?: boolean }) =>
     request<ReportJob>('/reports', { method: 'POST', body }),
   remove: (id: string) => request<void>(`/reports/${id}`, { method: 'DELETE' }),
 }

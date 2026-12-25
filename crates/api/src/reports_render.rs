@@ -120,12 +120,28 @@ pub fn render(
     format: &str,
     brand: &Branding,
 ) -> Result<RenderedReport, String> {
+    render_with_mode(task, findings, format, brand, false)
+}
+
+/// Render in technical or executive mode. Technical mode preserves the
+/// historical output; executive mode adds the same severity/risk overview
+/// to formats that support a reader-facing narrative.
+pub fn render_with_mode(
+    task: &TaskRow,
+    findings: &[FindingRow],
+    format: &str,
+    brand: &Branding,
+    executive: bool,
+) -> Result<RenderedReport, String> {
     let bytes = match format {
         "json" => {
-            let body = json!({
+            let mut body = json!({
                 "task": super::routes::tasks::task_to_json(task, false),
                 "findings": findings.iter().map(super::routes::findings::finding_to_json).collect::<Vec<_>>(),
             });
+            if executive {
+                body["executive_summary"] = executive_summary(findings);
+            }
             return Ok(RenderedReport {
                 bytes: serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?,
                 content_type: "application/json; charset=utf-8",
@@ -134,10 +150,10 @@ pub fn render(
         }
         "md" | "markdown" => markdown_report(task, findings, brand).into_bytes(),
         "csv" => csv_report(findings).into_bytes(),
-        "html" => html_report(task, findings, brand).into_bytes(),
+        "html" => html_report(task, findings, brand, executive).into_bytes(),
         "sarif" => sarif_report(task, findings).into_bytes(),
-        "pdf" => pdf_report(task, findings, brand)?,
-        "docx" => docx_report(task, findings, brand)?,
+        "pdf" => pdf_report(task, findings, brand, executive)?,
+        "docx" => docx_report(task, findings, brand, executive)?,
         "xlsx" => xlsx_report(task, findings, brand)?,
         other => {
             return Err(format!(
@@ -306,7 +322,69 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn html_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> String {
+fn executive_summary(findings: &[FindingRow]) -> serde_json::Value {
+    let count = |level| {
+        findings
+            .iter()
+            .filter(|f| secuscan_db::repo::findings::effective_severity(f) == level)
+            .count()
+    };
+    json!({
+        "total_findings": findings.len(),
+        "severity_distribution": {
+            "critical": count("critical"), "high": count("high"), "medium": count("medium"),
+            "low": count("low"), "info": count("info")
+        },
+        "risk_overview": {
+            "critical_or_high": findings.iter().filter(|f| matches!(secuscan_db::repo::findings::effective_severity(f), "critical" | "high")).count(),
+            "unverified": findings.iter().filter(|f| f.verified != Some(1)).count(),
+        },
+        "remediation_timeline": [
+            {"severity": "critical", "recommended_window": "Immediate (24 hours)"},
+            {"severity": "high", "recommended_window": "Within 7 days"},
+            {"severity": "medium", "recommended_window": "Within 30 days"},
+            {"severity": "low", "recommended_window": "Within 90 days"},
+        ]
+    })
+}
+
+fn executive_summary_html(findings: &[FindingRow]) -> String {
+    let summary = executive_summary(findings);
+    let distribution = summary["severity_distribution"]
+        .as_object()
+        .map(|counts| {
+            ["critical", "high", "medium", "low", "info"]
+                .iter()
+                .map(|level| format!("<li><b>{level}:</b> {}</li>", counts[*level]))
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let timeline = summary["remediation_timeline"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "<li><b>{}:</b> {}</li>",
+                        entry["severity"], entry["recommended_window"]
+                    )
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    format!(
+        "<section class=\"exec-summary\"><h2>Executive summary</h2><p>{} findings; {} critical or high.</p><h3>Severity distribution</h3><ul>{distribution}</ul><h3>Recommended remediation timeline</h3><ul>{timeline}</ul></section>",
+        summary["total_findings"], summary["risk_overview"]["critical_or_high"]
+    )
+}
+
+fn html_report(
+    task: &TaskRow,
+    findings: &[FindingRow],
+    brand: &Branding,
+    executive: bool,
+) -> String {
     let sev_color = |s: &str| {
         match s {
             "critical" => "#dc2626",
@@ -380,10 +458,12 @@ fn html_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Str
  td, th {{ padding: .5rem .75rem; border-bottom: 1px solid #e5e7eb; text-align: left; font-size: .9rem; }}
  .badge {{ color: #fff; border-radius: 999px; padding: .15rem .6rem; font-size: .75rem; text-transform: uppercase; }}
  .detail td {{ background: #f9fafb; font-size: .85rem; }}
+ .exec-summary {{ border: 1px solid #dbeafe; border-left: 4px solid var(--brand-primary); padding: 1rem; margin: 1.5rem 0; }}
  @media print {{ body {{ background: #fff; }} }}
 </style></head><body><div class="card">
 <h1 style="color:{primary}">{org} Report — {plugin}</h1>
 {logo_html}
+{executive_summary}
 <p>Task <code>{id}</code> · Target <code>{target}</code> · Status <b>{status}</b> · Created {created}</p>
 <table><thead><tr><th>Severity</th><th>Title</th><th>Category</th><th>Triage</th></tr></thead>
 <tbody>{rows}</tbody></table>
@@ -404,6 +484,7 @@ fn html_report(task: &TaskRow, findings: &[FindingRow], brand: &Branding) -> Str
                 )
             })
             .unwrap_or_default(),
+        executive_summary = if executive { executive_summary_html(findings) } else { String::new() },
         footer = {
             let mut f = format!("Generated by {}", html_escape(&brand.org_name));
             if !brand.footer_text.is_empty() {
@@ -542,6 +623,7 @@ fn pdf_report(
     task: &TaskRow,
     findings: &[FindingRow],
     brand: &Branding,
+    executive: bool,
 ) -> Result<Vec<u8>, String> {
     use genpdf::elements::FrameCellDecorator;
     use genpdf::elements::{Break, LinearLayout, Paragraph, TableLayout};
@@ -606,6 +688,38 @@ fn pdf_report(
     meta.push(Paragraph::new(format!("Findings: {}", findings.len())));
     doc.push(meta);
     doc.push(Break::new(1.5));
+
+    if executive {
+        let summary = executive_summary(findings);
+        doc.push(
+            Paragraph::new("Executive summary").styled(Style::new().bold().with_font_size(16)),
+        );
+        doc.push(Paragraph::new(format!(
+            "{} findings in scope; {} critical or high risk.",
+            findings.len(),
+            summary["risk_overview"]["critical_or_high"]
+        )));
+        doc.push(Paragraph::new("Severity distribution").styled(Style::new().bold()));
+        for severity in ["critical", "high", "medium", "low", "info"] {
+            doc.push(Paragraph::new(format!(
+                "{severity}: {}",
+                summary["severity_distribution"][severity]
+            )));
+        }
+        doc.push(Paragraph::new("Recommended remediation timeline").styled(Style::new().bold()));
+        for entry in summary["remediation_timeline"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            doc.push(Paragraph::new(format!(
+                "{}: {}",
+                entry["severity"].as_str().unwrap_or("finding"),
+                entry["recommended_window"].as_str().unwrap_or("review")
+            )));
+        }
+        doc.push(Break::new(1.0));
+    }
 
     // Summary table (Severity | Title | Category | Triage)
     let mut table = TableLayout::new(vec![1, 4, 2, 2]);
@@ -754,6 +868,7 @@ fn docx_report(
     task: &TaskRow,
     findings: &[FindingRow],
     brand: &Branding,
+    executive: bool,
 ) -> Result<Vec<u8>, String> {
     use docx_rs::*;
 
@@ -797,6 +912,54 @@ fn docx_report(
                     .color("6B7280"),
             ),
         );
+
+    if executive {
+        let summary = executive_summary(findings);
+        docx = docx
+            .add_paragraph(bold_run("Executive summary", h2))
+            .add_paragraph(
+                Paragraph::new().add_run(
+                    Run::new()
+                        .add_text(format!(
+                            "{} findings in scope; {} critical or high risk.",
+                            findings.len(),
+                            summary["risk_overview"]["critical_or_high"]
+                        ))
+                        .size(body),
+                ),
+            )
+            .add_paragraph(bold_run("Severity distribution", body));
+        for severity in ["critical", "high", "medium", "low", "info"] {
+            docx = docx.add_paragraph(
+                Paragraph::new().add_run(
+                    Run::new()
+                        .add_text(format!(
+                            "{severity}: {}",
+                            summary["severity_distribution"][severity]
+                        ))
+                        .size(body),
+                ),
+            );
+        }
+        docx = docx.add_paragraph(bold_run("Recommended remediation timeline", body));
+        for entry in summary["remediation_timeline"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            docx = docx.add_paragraph(
+                Paragraph::new().add_run(
+                    Run::new()
+                        .add_text(format!(
+                            "{}: {}",
+                            entry["severity"].as_str().unwrap_or("finding"),
+                            entry["recommended_window"].as_str().unwrap_or("review")
+                        ))
+                        .size(body),
+                ),
+            );
+        }
+    }
 
     // Summary table
     let header = TableRow::new(vec![
@@ -1215,6 +1378,46 @@ mod tests {
             }
         }
         assert!(render(&t, &fs, "exe", &Branding::default_instance()).is_err());
+    }
+
+    #[test]
+    fn executive_mode_adds_distribution_and_keeps_technical_default_unchanged() {
+        let t = task();
+        let fs = findings();
+        let brand = &Branding::default_instance();
+        let technical_json: serde_json::Value =
+            serde_json::from_slice(&render(&t, &fs, "json", brand).unwrap().bytes).unwrap();
+        assert!(technical_json.get("executive_summary").is_none());
+        let executive_json: serde_json::Value = serde_json::from_slice(
+            &render_with_mode(&t, &fs, "json", brand, true)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(executive_json["executive_summary"]["total_findings"], 3);
+        assert_eq!(
+            executive_json["executive_summary"]["severity_distribution"]["critical"],
+            1
+        );
+        assert_eq!(
+            executive_json["executive_summary"]["severity_distribution"]["high"],
+            1
+        );
+
+        let technical_html = render(&t, &fs, "html", brand).unwrap();
+        let executive_html = render_with_mode(&t, &fs, "html", brand, true).unwrap();
+        assert!(!String::from_utf8(technical_html.bytes)
+            .unwrap()
+            .contains("Executive summary"));
+        assert!(String::from_utf8(executive_html.bytes)
+            .unwrap()
+            .contains("Recommended remediation timeline"));
+        for format in ["pdf", "docx"] {
+            assert!(!render_with_mode(&t, &fs, format, brand, true)
+                .unwrap()
+                .bytes
+                .is_empty());
+        }
     }
 
     #[test]

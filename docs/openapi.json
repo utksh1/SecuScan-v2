@@ -1848,6 +1848,10 @@
                   "severity": {
                     "type": "string",
                     "enum": ["low", "medium", "high", "critical"]
+                  },
+                  "executive": {
+                    "type": "boolean",
+                    "description": "Add executive severity/risk summary and remediation windows to supported formats."
                   }
                 }
               }
@@ -6295,6 +6299,7 @@
             "type": "array",
             "items": {"type": "string", "format": "uuid"}
           },
+          "executive": {"type": "boolean"},
           "format": {
             "type": "string",
             "enum": ["md", "csv", "html", "sarif", "json", "pdf", "docx", "xlsx"]

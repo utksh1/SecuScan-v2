@@ -2645,6 +2645,7 @@ async fn report_job_lifecycle_downloads_every_format() {
         .json(&serde_json::json!({
             "task_ids": [&task, &task2],
             "format": "json",
+            "executive": true,
         }))
         .send()
         .await
@@ -2665,6 +2666,11 @@ async fn report_job_lifecycle_downloads_every_format() {
         .await
         .unwrap();
     assert_eq!(downloaded["findings"].as_array().unwrap().len(), 3);
+    assert_eq!(downloaded["executive_summary"]["total_findings"], 3);
+    assert_eq!(
+        downloaded["executive_summary"]["severity_distribution"]["critical"],
+        1
+    );
 
     // Deleting a job removes the artifact (download 404 afterwards).
     let some_id = list["items"][0]["id"].as_str().unwrap().to_string();

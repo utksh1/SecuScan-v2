@@ -1,0 +1,1 @@
+ALTER TABLE report_jobs ADD COLUMN executive INTEGER NOT NULL DEFAULT 0;

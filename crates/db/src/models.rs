@@ -264,6 +264,7 @@ pub struct ReportJobRow {
     pub format: String,
     /// Minimum-severity threshold; NULL = include everything.
     pub severity_filter: Option<String>,
+    pub executive: i64,
     /// `waiting` | `in_progress` | `finished` | `failed`.
     pub status: String,
     pub error: Option<String>,

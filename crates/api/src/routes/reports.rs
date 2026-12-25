@@ -109,6 +109,8 @@ struct CreateAggregateJobRequest {
     format: String,
     #[serde(default)]
     severity: Option<String>,
+    #[serde(default)]
+    executive: bool,
 }
 
 async fn create_aggregate_job(
@@ -166,6 +168,7 @@ async fn create_aggregate_job(
             user_id: &user.0.id,
             format,
             severity_filter: body.severity.as_deref(),
+            executive: body.executive,
             webhook_url: None,
             webhook_secret: None,
         },
@@ -236,6 +239,7 @@ async fn create_job(
             user_id: &user.0.id,
             format,
             severity_filter: body.severity.as_deref(),
+            executive: false,
             webhook_url: webhook_url.as_deref(),
             webhook_secret: body.webhook_secret.as_deref(),
         },
