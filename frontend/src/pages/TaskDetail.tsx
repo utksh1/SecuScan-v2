@@ -19,7 +19,8 @@ import {
 } from 'lucide-react'
 import { request, downloadFile } from '@/api/client'
 import { streamTaskEvents, type TaskStreamEvent } from '@/api/sse'
-import type { Task, Finding, FindingEvidence, Severity } from '@/api/types'
+import type { Task, Finding, Severity } from '@/api/types'
+import { EvidenceViewer } from '@/components/EvidenceViewer'
 import { StatusBadge } from '@/components/StatusBadge'
 import { SeverityBadge } from '@/components/SeverityBadge'
 import { Spinner, ErrorNote } from '@/components/ui'
@@ -437,7 +438,7 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
               </pre>
             </div>
           )}
-          <FindingEvidencePanel findingId={f.id} enabled={open} />
+          <EvidenceViewer findingId={f.id} enabled={open} />
           {f.url && (
             <div className="text-xs text-slate-500">
               URL: <span className="font-mono">{f.url}</span>
@@ -454,62 +455,6 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
         </div>
       )}
     </div>
-  )
-}
-
-function FindingEvidencePanel({ findingId, enabled }: { findingId: string; enabled: boolean }) {
-  const evidence = useQuery({
-    queryKey: ['finding-evidence', findingId],
-    queryFn: () => request<{ items: FindingEvidence[] }>(`/findings/${findingId}/evidence`),
-    enabled,
-  })
-  if (!enabled || evidence.isLoading || (evidence.data?.items.length ?? 0) === 0) return null
-  if (evidence.error) return <ErrorNote message="Structured evidence could not be loaded." />
-  return (
-    <section>
-      <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Structured evidence</div>
-      <div className="space-y-2">
-        {(evidence.data?.items ?? []).map((item) => (
-          <details key={item.id} className="rounded-lg border border-slate-200 bg-white p-3">
-            <summary className="cursor-pointer text-xs font-medium text-slate-600">
-              {item.evidence_type.replaceAll('_', ' ')} · SHA-256 {item.content_sha256.slice(0, 16)}…
-            </summary>
-            {item.evidence_type === 'http_pair' ? (
-              <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                {(['request', 'response'] as const).map((part) => (
-                  <div key={part}>
-                    <div className="mb-1 text-xs font-semibold uppercase text-slate-400">{part}</div>
-                    <pre className="max-h-72 overflow-auto rounded bg-slate-900 p-3 font-mono text-xs text-slate-200">
-                      {JSON.stringify(item.content[part] ?? {}, null, 2)}
-                    </pre>
-                  </div>
-                ))}
-              </div>
-            ) : item.evidence_type === 'screenshot' ? (
-              <div className="mt-3">
-                {(() => {
-                  const raw = typeof item.content === 'string'
-                    ? item.content
-                    : String(item.content.data_url ?? item.content.base64 ?? '')
-                  const src = /^data:image\/(?:png|jpeg|webp);base64,/i.test(raw)
-                    ? raw
-                    : raw && /^[A-Za-z0-9+/]+=*$/.test(raw)
-                      ? `data:image/png;base64,${raw}`
-                      : ''
-                  return src
-                    ? <img className="max-h-[560px] max-w-full rounded border border-slate-200" src={src} alt="Finding evidence screenshot" />
-                    : <p className="text-xs text-slate-500">Screenshot data is not in a supported image format.</p>
-                })()}
-              </div>
-            ) : (
-              <pre className="mt-3 max-h-72 overflow-auto rounded bg-slate-900 p-3 font-mono text-xs text-slate-200">
-                {JSON.stringify(item.content, null, 2)}
-              </pre>
-            )}
-          </details>
-        ))}
-      </div>
-    </section>
   )
 }
 
