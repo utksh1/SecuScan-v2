@@ -1197,7 +1197,7 @@
           "Tasks"
         ],
         "summary": "Stream task events (SSE)",
-        "description": "Server-Sent Events stream of task state changes.",
+        "description": "Server-Sent Events stream of task state changes. Emits `event: task` frames (with `seq` and `persisted` fields; SSE `id:` is present only on persisted frames) and `event: gap` frames when broadcast lag or sequence discontinuity is detected.",
         "security": [
           {
             "BearerAuth": []
@@ -1214,6 +1214,16 @@
             "description": "Task id.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Replay only persisted events with DB row id strictly greater than this cursor.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -5627,6 +5637,38 @@
           }
         }
       }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Get pipeline and DB metrics",
+        "description": "Returns task-event pipeline, task lifecycle, active SSE connection, and SQLite pool/write contention metrics. Requires admin role.",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pipeline and database metrics snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsSnapshot"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6689,6 +6731,148 @@
                 "status": {
                   "type": "string"
                 }
+              }
+            }
+          }
+        }
+      },
+      "LatencyStats": {
+        "type": "object",
+        "required": [
+          "count",
+          "sum",
+          "max",
+          "avg"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "sum": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "avg": {
+            "type": "number"
+          }
+        }
+      },
+      "MetricsSnapshot": {
+        "type": "object",
+        "required": [
+          "events",
+          "tasks",
+          "sse",
+          "db"
+        ],
+        "properties": {
+          "events": {
+            "type": "object",
+            "required": [
+              "queue_depth",
+              "queue_capacity",
+              "enqueued_total",
+              "dropped_total",
+              "dropped_critical_total",
+              "broadcast_lagged_total",
+              "persisted_total",
+              "persistence_errors_total",
+              "truncated_tasks_total",
+              "write_latency_ms"
+            ],
+            "properties": {
+              "queue_depth": {
+                "type": "integer"
+              },
+              "queue_capacity": {
+                "type": "integer"
+              },
+              "enqueued_total": {
+                "type": "integer"
+              },
+              "dropped_total": {
+                "type": "integer"
+              },
+              "dropped_critical_total": {
+                "type": "integer"
+              },
+              "broadcast_lagged_total": {
+                "type": "integer"
+              },
+              "persisted_total": {
+                "type": "integer"
+              },
+              "persistence_errors_total": {
+                "type": "integer"
+              },
+              "truncated_tasks_total": {
+                "type": "integer"
+              },
+              "write_latency_ms": {
+                "$ref": "#/components/schemas/LatencyStats"
+              }
+            }
+          },
+          "tasks": {
+            "type": "object",
+            "required": [
+              "active",
+              "completed_total",
+              "failed_total",
+              "cancelled_total",
+              "duration_ms"
+            ],
+            "properties": {
+              "active": {
+                "type": "integer"
+              },
+              "completed_total": {
+                "type": "integer"
+              },
+              "failed_total": {
+                "type": "integer"
+              },
+              "cancelled_total": {
+                "type": "integer"
+              },
+              "duration_ms": {
+                "$ref": "#/components/schemas/LatencyStats"
+              }
+            }
+          },
+          "sse": {
+            "type": "object",
+            "required": [
+              "connections_active"
+            ],
+            "properties": {
+              "connections_active": {
+                "type": "integer"
+              }
+            }
+          },
+          "db": {
+            "type": "object",
+            "required": [
+              "pool_size",
+              "pool_idle",
+              "write_latency_ms",
+              "busy_errors_total"
+            ],
+            "properties": {
+              "pool_size": {
+                "type": "integer"
+              },
+              "pool_idle": {
+                "type": "integer"
+              },
+              "write_latency_ms": {
+                "$ref": "#/components/schemas/LatencyStats"
+              },
+              "busy_errors_total": {
+                "type": "integer"
               }
             }
           }

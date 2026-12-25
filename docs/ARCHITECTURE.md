@@ -71,15 +71,10 @@ cap that ends Completed-with-partials.
 
 ## Event pipeline (live console)
 
-1. The executor emits `EventEnvelope`s into a bounded mpsc channel (4096); a stalled
-   consumer can never block a scan (sends time out after 2s and drop).
-2. The **recorder** task persists each event (capped at 10 000/task — beyond the cap
-   events are only broadcast), then fans it out on a broadcast channel **carrying the DB
-   row id**.
-3. `GET /tasks/:id/stream` (SSE) subscribes *before* reading the DB, replays persisted
-   events, then forwards live frames — skipping any frame with `id <= replay cursor`.
-   This makes replay/live transitions exactly-once. The client reconnects with
-   `?after=<last id>` and exponential backoff.
+1. `EventSink::emit` (`crates/exec/src/events.rs`) assigns a monotonic 1-based per-task `seq: u64` and classifies events into **critical** (`Phase`, `Error`, `HistoryTruncated`, `Finished`) vs **bulk** (`LogLine`, `Progress`, `Info`, `Warn`). Sends into the bounded `mpsc(4096)` channel are bounded by timeout (`250 ms` bulk, `2 s` critical); dropped events increment internal/`Metrics` drop counters and emit secret-redacted structured logs (`task_id`, `seq`, `event_type`, `stage`, `reason`, never raw `LogLine` or finding `proof`).
+2. Both the API `recorder` (`crates/api/src/manager.rs`) and `secuscan-worker` (`crates/worker/src/main.rs`) share `secuscan_exec::events::event_level` and `MAX_PERSISTED_EVENTS_PER_TASK` (`10,000`). Up to `9,998` normal events persist with `seq`; on cap exhaustion, one `history_truncated` marker persists, intermediate post-cap events broadcast live-only (`persisted: false`, `db_id: None`), and `finished` is always persisted. DB write errors increment `event_persistence_errors_total` / `db_busy_errors_total` and still broadcast live-only frames.
+3. `GET /tasks/:id/stream` (`crates/api/src/routes/sse.rs`) subscribes to `broadcast(1024)` *before* reading the DB, replays persisted rows, then forwards live frames — advancing `?after=` only on `persisted: true` frames and deduplicating live-only frames by `seq`. On `RecvError::Lagged` or sequence discontinuity (`seq > last_seq + 1`), it emits a named `event: gap` JSON frame with `missed`, `last_id`, `expected_seq`, `received_seq`, `reason`, and `recovery_after`.
+4. Pipeline, task, SSE (`sse.connections_active` via RAII drop guard), and SQLite write-latency/busy metrics are exposed to administrators at `GET /api/v1/metrics`.
 
 ## Auth model
 

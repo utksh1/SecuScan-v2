@@ -241,6 +241,8 @@ max_per_hour = 0
             "sqlite://{}?mode=rwc",
             db_dir.path().join("test.db").display()
         ),
+        db_max_connections: 5,
+        db_busy_timeout_ms: 5000,
         jwt_secret: "integration-test-secret".to_string(),
         plugins_dir: plugins_dir.path().to_path_buf(),
         frontend_dir: db_dir.path().join("no-such-frontend"), // API-only mode
@@ -274,6 +276,7 @@ max_per_hour = 0
     let registry = PluginRegistry::load_dir(&config.plugins_dir);
     assert!(registry.issues().is_empty(), "{:?}", registry.issues());
     let tasks = secuscan_api::manager::TaskManager::start(db.clone(), config.clone());
+    let metrics = tasks.metrics.clone();
     let state = Arc::new(AppState {
         rate_limiter,
         login_limiter: Default::default(),
@@ -281,6 +284,7 @@ max_per_hour = 0
         config: config.clone(),
         registry: Arc::new(tokio::sync::RwLock::new(registry)),
         tasks,
+        metrics,
     });
 
     let app: Router = secuscan_api::build_app(state.clone());

@@ -342,23 +342,46 @@ pub fn finding_fingerprint(
 pub fn redact_secrets(text: &str) -> String {
     use regex::Regex;
     use std::sync::OnceLock;
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    static PATTERNS: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         vec![
             // authorization headers: keep the scheme, mask the credential
-            Regex::new(r#"(?i)(authorization\s*[:=]\s*)(bearer|basic|token)?\s*\S+"#).unwrap(),
+            (
+                "${1}[REDACTED]",
+                Regex::new(r#"(?i)(authorization\s*[:=]\s*)(bearer|basic|token)?\s*\S+"#).unwrap(),
+            ),
+            // x-api-key headers: keep header name, mask key value
+            (
+                "${1}[REDACTED]",
+                Regex::new(r#"(?i)(x-api-key\s*[:=]\s*)\S+"#).unwrap(),
+            ),
             // set-cookie / cookie values: keep names, mask values
-            Regex::new(r#"(?i)(set-cookie\s*[:=]\s*)([^\s;=]+)=\S+"#).unwrap(),
+            (
+                "${1}[REDACTED]",
+                Regex::new(r#"(?i)(set-cookie\s*[:=]\s*)([^\s;=]+)=\S+"#).unwrap(),
+            ),
+            // URL embedded user:pass@ credentials: keep scheme + username, mask password
+            (
+                "${1}[REDACTED]${3}",
+                Regex::new(r#"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)"#).unwrap(),
+            ),
             // credential-bearing query/body params
-            Regex::new(r#"(?i)((?:password|passwd|pwd|token|api[-_]?key|secret|session)[-_.a-z0-9]*\s*[=:]\s*)(\S+)"#)
-                .unwrap(),
+            (
+                "${1}[REDACTED]",
+                Regex::new(r#"(?i)((?:password|passwd|pwd|token|api[-_]?key|secret|session)[-_.a-z0-9]*\s*[=:]\s*)(\S+)"#)
+                    .unwrap(),
+            ),
+            // SecuScan API / MCP tokens anywhere in text
+            (
+                "${1}[REDACTED]",
+                Regex::new(r#"(?i)(scsk_|scmcp_)[A-Za-z0-9_-]+"#).unwrap(),
+            ),
         ]
     });
     let mut out = text.to_string();
-    for re in patterns.iter() {
-        // Group 1 = the credential label; group 2 = the value — the value
-        // is what gets masked, the label carries the signal.
-        out = re.replace_all(&out, "${1}[REDACTED]").to_string();
+    for (replacement, re) in patterns.iter() {
+        // Preserve credential label/prefix while masking the secret value.
+        out = re.replace_all(&out, *replacement).to_string();
     }
     out
 }
@@ -713,5 +736,25 @@ mod tests {
         assert!(!out.contains("abc123"), "token value masked");
         // Non-credential text untouched.
         assert_eq!(redact_secrets("open port 22 tcp"), "open port 22 tcp");
+    }
+
+    #[test]
+    fn redaction_masks_api_keys_tokens_and_url_credentials() {
+        let raw = "X-API-Key: topsecret99 scsk_deadbeef1234 scmcp_cafe5678 https://alice:s3cr3t@api.example.com:8443/v1?email=a@b";
+        let out = redact_secrets(raw);
+        assert!(out.contains("X-API-Key:"), "x-api-key header kept");
+        assert!(!out.contains("topsecret99"), "x-api-key value masked");
+        assert!(!out.contains("deadbeef1234"), "scsk_ token masked");
+        assert!(!out.contains("cafe5678"), "scmcp_ token masked");
+        assert!(!out.contains("s3cr3t"), "URL password masked");
+        assert!(
+            out.contains("https://alice:[REDACTED]@api.example.com:8443/v1"),
+            "URL structure and username kept: {out}"
+        );
+        // Normal URLs with port and query email must not be damaged.
+        let benign = "https://example.com:8443/path?email=user@example.com";
+        assert_eq!(redact_secrets(benign), benign);
+        // Idempotent on already-redacted output.
+        assert_eq!(redact_secrets(&out), out);
     }
 }

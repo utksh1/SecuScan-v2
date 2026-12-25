@@ -93,15 +93,28 @@ parser templates produce stable titles for deterministic tools.
 
 ### SSE stream format
 
-```
+```text
 id: 42
 event: task
-data: {"ts":"2026-10-22T20:52:09.123Z","event":{"type":"log_line","stream":"stdout","line":"…"}}
+data: {"ts":"2026-10-22T20:52:09.123Z","seq":17,"persisted":true,"event":{"type":"log_line","stream":"stdout","line":"…"}}
 
 ```
 
-Event types: `phase`, `log_line`, `info`, `warn`, `error`, `progress`, `finished`.
-Frames carry their DB row id — replay with `?after=` for gap-free reconnection.
+Event types: `phase`, `log_line`, `info`, `warn`, `error`, `progress`, `history_truncated`, `finished`.
+
+**Persisted vs. live-only retention:**
+- Up to `MAX_PERSISTED_EVENTS_PER_TASK` (`10,000`) events per task are persisted in `task_events` (`9,998` normal events, `1` `history_truncated` marker when the cap is reached, and `1` terminal `finished` event so DB replay of completed tasks always finishes cleanly).
+- Once the cap is reached, or if a database write fails, intermediate events still broadcast live with `"persisted": false` and **no** SSE `id:` line. Live-only frames never advance the `?after=` cursor and are deduplicated by their 1-based per-task `seq`.
+
+**Gap detection and client recovery:**
+- When a slow subscriber lags behind the broadcast buffer (`RecvError::Lagged`) or a sequence discontinuity (`seq > last_seq + 1`) is detected, the server emits a named `event: gap` frame:
+
+```text
+event: gap
+data: {"task_id":"...","missed":12,"last_id":42,"expected_seq":18,"received_seq":30,"reason":"broadcast_lag","recovery_after":42}
+```
+
+- Clients receiving `event: gap` know live delivery was incomplete and can recover persisted history by reconnecting with `GET /tasks/:id/stream?after=<recovery_after>`.
 
 ### Async report jobs
 
@@ -255,6 +268,7 @@ manual and workflow starts. Example payload:
 |---|---|---|
 | GET | `/dashboard/summary` | counters (scoped to the user unless admin) + recent tasks; `?workspace_id=<id\|none>` |
 | GET | `/health` | public liveness |
+| GET | `/metrics` | event pipeline, task, SSE, and SQLite contention metrics (admin only) |
 | GET/POST | `/admin/users` · PATCH/DELETE `/admin/users/:id` | user management (admin; last-admin guarded) |
 | GET/PUT | `/admin/network-policy` | `{allow:[],deny:[]}` globs/CIDRs |
 | GET | `/admin/audit?limit=` | policy-blocked target attempts |

@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod diff;
 pub mod findings;
 pub mod mcp_approvals;
+pub mod metrics;
 pub mod notifications;
 pub mod oob;
 pub mod openapi;
@@ -45,6 +46,7 @@ pub fn api_router() -> axum::Router<SharedState> {
         .merge(schedules::router())
         .merge(dashboard::router())
         .merge(admin::router())
+        .merge(metrics::router())
         // v2.6.0 feature routes
         .merge(robots::router())
         .merge(attack_surface::router())

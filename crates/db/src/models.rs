@@ -122,6 +122,7 @@ pub struct TaskEventRow {
     pub ts: String,
     pub level: String,
     pub payload_json: String,
+    pub seq: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]

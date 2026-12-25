@@ -7,12 +7,26 @@ use sqlx::SqlitePool;
 
 // --- task events -----------------------------------------------------------
 
+/// Hard cap on persisted events per task; shared between API manager and
+/// out-of-process worker so retention is identical in both execution modes.
+pub const MAX_PERSISTED_EVENTS_PER_TASK: usize = 10_000;
+
 /// An event to persist: `level` is the event tag, `payload` the full JSON.
 pub struct NewTaskEvent<'a> {
     pub task_id: &'a str,
     pub ts: &'a str,
     pub level: &'a str,
     pub payload_json: &'a str,
+}
+
+/// Sequenced event to persist (`seq` is 1-based per task; `None` for synthetic
+/// cap markers or legacy rows).
+pub struct NewTaskEventSeq<'a> {
+    pub task_id: &'a str,
+    pub ts: &'a str,
+    pub level: &'a str,
+    pub payload_json: &'a str,
+    pub seq: Option<i64>,
 }
 
 pub async fn insert_events(pool: &SqlitePool, events: &[NewTaskEvent<'_>]) -> DbResult<()> {
@@ -32,6 +46,49 @@ pub async fn insert_events(pool: &SqlitePool, events: &[NewTaskEvent<'_>]) -> Db
     Ok(())
 }
 
+/// Insert a single sequenced task event and return its DB row id.
+pub async fn insert_event_seq(pool: &SqlitePool, event: &NewTaskEventSeq<'_>) -> DbResult<i64> {
+    let res = sqlx::query(
+        "INSERT INTO task_events (task_id, ts, level, payload_json, seq) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(event.task_id)
+    .bind(event.ts)
+    .bind(event.level)
+    .bind(event.payload_json)
+    .bind(event.seq)
+    .execute(pool)
+    .await?;
+    Ok(res.last_insert_rowid())
+}
+
+/// Insert a batch of sequenced task events in one transaction and return their
+/// DB row ids in insertion order.
+pub async fn insert_events_seq(
+    pool: &SqlitePool,
+    events: &[NewTaskEventSeq<'_>],
+) -> DbResult<Vec<i64>> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tx = pool.begin().await?;
+    let mut ids = Vec::with_capacity(events.len());
+    for e in events {
+        let res = sqlx::query(
+            "INSERT INTO task_events (task_id, ts, level, payload_json, seq) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(e.task_id)
+        .bind(e.ts)
+        .bind(e.level)
+        .bind(e.payload_json)
+        .bind(e.seq)
+        .execute(&mut *tx)
+        .await?;
+        ids.push(res.last_insert_rowid());
+    }
+    tx.commit().await?;
+    Ok(ids)
+}
+
 pub async fn list_events(
     pool: &SqlitePool,
     task_id: &str,
@@ -46,6 +103,24 @@ pub async fn list_events(
     .bind(limit.clamp(1, 2000))
     .fetch_all(pool)
     .await
+    .map_err(Into::into)
+}
+
+/// Return the highest persisted sequence number at or before `max_id` for a task
+/// (used by SSE `?after=` reconnects when replay returns 0 rows).
+pub async fn last_persisted_seq_at_or_before(
+    pool: &SqlitePool,
+    task_id: &str,
+    max_id: i64,
+) -> DbResult<Option<i64>> {
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT seq FROM task_events WHERE task_id = ?1 AND id <= ?2 AND seq IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(max_id)
+    .fetch_optional(pool)
+    .await
+    .map(|opt| opt.flatten())
     .map_err(Into::into)
 }
 
