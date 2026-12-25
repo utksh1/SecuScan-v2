@@ -11,6 +11,7 @@ import { Search, ChevronRight, Zap, Ban } from 'lucide-react'
 import { request, sniperApi } from '@/api/client'
 import type { Finding, AnalystStatus } from '@/api/types'
 import { SeverityBadge } from '@/components/SeverityBadge'
+import { EvidenceViewer } from '@/components/EvidenceViewer'
 import { Spinner, ErrorNote, EmptyState } from '@/components/ui'
 import { cn, SEVERITY_ORDER, ANALYST_STATUS_LABEL, KIND_LABEL } from '@/utils/format'
 import { useAuth } from '@/auth/AuthContext'
@@ -559,6 +560,7 @@ function FindingTableEntry({
               </DetailBlock>
               <DetailBlock label="Remediation">{f.remediation || '—'}</DetailBlock>
             </div>
+            <EvidenceViewer findingId={f.id} enabled={open} />
             {f.url && (
               <div className="mt-2 text-xs text-slate-500">
                 URL: <span className="font-mono">{f.url}</span>
