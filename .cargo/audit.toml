@@ -1,7 +1,8 @@
 [advisories]
-# Review owner: SecuScan maintainers. Follow-up: issue #48.
+# Review owner: SecuScan maintainers. Follow-up: issue #54.
 # Expiry: 2027-01-24 UTC (30 days after initial review).
-# These report writers do not read user-supplied PDF or ZIP files.
+# Reachability: app-generated PDF/DOCX output only; no uploaded PDF or ZIP parsing.
+# Approved by: project maintainers. Reassess before expiry; do not renew without fresh evidence.
 ignore = [
     "RUSTSEC-2026-0187", # lopdf stack depth; constructs app-generated PDF output only
     "RUSTSEC-2026-0545", # zip AES authentication; DOCX writer only
