@@ -560,6 +560,27 @@ async fn full_task_lifecycle_with_findings_and_reports() {
     assert_eq!(fl["total"], 1);
 
     let finding_id = findings[0]["id"].as_str().unwrap().to_string();
+    let evidence_json =
+        r#"{"request":{"method":"GET","url":"http://fixture/"},"response":{"status":200}}"#;
+    sqlx::query("INSERT INTO finding_evidence (id, finding_id, evidence_type, content_json, content_sha256, created_at) VALUES ('evidence-api-test', ?1, 'http_pair', ?2, ?3, ?4)")
+        .bind(&finding_id)
+        .bind(evidence_json)
+        .bind(secuscan_db::sha256_hex(evidence_json))
+        .bind(secuscan_db::now())
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let evidence: serde_json::Value =
+        auth(c.get(format!("{}/findings/{finding_id}/evidence", s.base)))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert_eq!(evidence["items"][0]["evidence_type"], "http_pair");
+    assert_eq!(evidence["items"][0]["content"]["response"]["status"], 200);
+
     let resp = auth(c.patch(format!("{}/findings/{finding_id}/triage", s.base)))
         .json(&serde_json::json!({"analyst_status": "confirmed"}))
         .send()

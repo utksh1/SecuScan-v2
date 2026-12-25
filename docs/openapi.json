@@ -1511,6 +1511,68 @@
         ]
       }
     },
+    "/findings/:id/evidence": {
+      "get": {
+        "tags": [
+          "Findings"
+        ],
+        "summary": "Get finding evidence",
+        "description": "List redacted, content-hashed evidence records for a finding. Uses the finding's workspace read permission.",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "finding_id",
+                          "evidence_type",
+                          "content",
+                          "content_sha256",
+                          "created_at"
+                        ],
+                        "properties": {
+                          "id": { "type": "string" },
+                          "finding_id": { "type": "string" },
+                          "evidence_type": { "type": "string", "enum": ["http_pair", "screenshot", "command_output", "other"] },
+                          "content": { "type": "object", "additionalProperties": true },
+                          "content_sha256": { "type": "string" },
+                          "created_at": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Finding id.",
+            "schema": { "type": "string" }
+          }
+        ]
+      }
+    },
     "/findings/:id/triage": {
       "patch": {
         "tags": [

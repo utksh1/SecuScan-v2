@@ -70,6 +70,7 @@ async fn insert_finding_row(
     .bind(overrides.verified)
     .execute(&mut *conn)
     .await?;
+    super::finding_evidence::insert_for_finding(conn, id, f).await?;
     Ok(())
 }
 

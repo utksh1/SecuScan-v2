@@ -156,6 +156,15 @@ export interface Finding {
   confidence?: 'certain' | 'uncertain' | null
 }
 
+export interface FindingEvidence {
+  id: string
+  finding_id: string
+  evidence_type: 'http_pair' | 'screenshot' | 'command_output' | 'other'
+  content: Record<string, unknown>
+  content_sha256: string
+  created_at: string
+}
+
 export interface DashboardSummary {
   tasks: {
     total: number
