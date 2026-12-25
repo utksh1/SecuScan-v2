@@ -1,7 +1,7 @@
 //! Findings: bulk insert, filters, triage updates.
 
 use super::workspaces::WorkspaceScope;
-use crate::models::FindingRow;
+use crate::models::{FindingChangeAuditRow, FindingRow};
 use crate::{new_id, now, DbError, DbResult};
 use secuscan_core::models::{AnalystStatus, Finding};
 use sqlx::SqlitePool;
@@ -485,7 +485,11 @@ pub async fn update_triage(
     reason: Option<&str>,
     triage_by: &str,
 ) -> DbResult<FindingRow> {
-    let current = get(pool, id).await?;
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_as::<_, FindingRow>("SELECT * FROM findings WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     // Freeze the scanner-reported severity on first override so the
     // override stays resettable to its true original.
     let severity_original = current
@@ -497,6 +501,13 @@ pub async fn update_triage(
         Some(_) => (true, None), // explicit reset
         None => (false, None),
     };
+    let old_value = serde_json::json!({
+        "analyst_status": current.analyst_status,
+        "severity_override": current.severity_override,
+        "risk_level": current.risk_level,
+        "verified": current.verified,
+        "reason": current.triage_reason,
+    });
     sqlx::query(
         "UPDATE findings SET \
            analyst_status = COALESCE(?1, analyst_status), \
@@ -518,9 +529,49 @@ pub async fn update_triage(
     .bind(triage_by)
     .bind(crate::now())
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    get(pool, id).await
+    let updated = sqlx::query_as::<_, FindingRow>("SELECT * FROM findings WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let new_value = serde_json::json!({
+        "analyst_status": updated.analyst_status,
+        "severity_override": updated.severity_override,
+        "risk_level": updated.risk_level,
+        "verified": updated.verified,
+        "reason": updated.triage_reason,
+    });
+    if old_value != new_value {
+        sqlx::query(
+            "INSERT INTO finding_change_audit (id, finding_id, actor_id, action, old_value_json, new_value_json, reason, changed_at) \
+             VALUES (?1, ?2, ?3, 'triage.updated', ?4, ?5, ?6, ?7)",
+        )
+        .bind(new_id())
+        .bind(id)
+        .bind(triage_by)
+        .bind(old_value.to_string())
+        .bind(new_value.to_string())
+        .bind(reason)
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(updated)
+}
+
+pub async fn list_change_audit(
+    pool: &SqlitePool,
+    finding_id: &str,
+) -> DbResult<Vec<FindingChangeAuditRow>> {
+    sqlx::query_as::<_, FindingChangeAuditRow>(
+        "SELECT * FROM finding_change_audit WHERE finding_id = ?1 ORDER BY changed_at, id",
+    )
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
 }
 
 /// Bulk status update (Sprint 2.1): one statement for the whole id set.
@@ -534,6 +585,21 @@ pub async fn bulk_update_status(
     if ids.is_empty() {
         return Ok(0);
     }
+    let mut tx = pool.begin().await?;
+    let placeholders_old = ids
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let old_sql =
+        format!("SELECT id, analyst_status FROM findings WHERE id IN ({placeholders_old})");
+    let old_rows = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(old_sql.as_str()));
+    let mut old_query = old_rows;
+    for id in ids {
+        old_query = old_query.bind(id);
+    }
+    let old_values = old_query.fetch_all(&mut *tx).await?;
     // Placeholder indices must account for the optional reason bind at ?4.
     let reason_offset = usize::from(reason.is_some());
     let placeholders = ids
@@ -564,7 +630,28 @@ pub async fn bulk_update_status(
     for id in ids {
         q = q.bind(id);
     }
-    Ok(q.execute(pool).await?.rows_affected())
+    let affected = q.execute(&mut *tx).await?.rows_affected();
+    for (id, old_status) in old_values {
+        let old_value = serde_json::json!({"analyst_status": old_status});
+        let new_value = serde_json::json!({"analyst_status": status.label()});
+        if old_value != new_value || reason.is_some() {
+            sqlx::query(
+                "INSERT INTO finding_change_audit (id, finding_id, actor_id, action, old_value_json, new_value_json, reason, changed_at) \
+                 VALUES (?1, ?2, ?3, 'triage.bulk_updated', ?4, ?5, ?6, ?7)",
+            )
+            .bind(new_id())
+            .bind(id)
+            .bind(triage_by)
+            .bind(old_value.to_string())
+            .bind(new_value.to_string())
+            .bind(reason)
+            .bind(&ts)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(affected)
 }
 
 /// A new finding that joined an existing dedup group inherits the group's

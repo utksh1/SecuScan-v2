@@ -744,6 +744,20 @@ async fn fp_memory_triage_audit_and_rescan_suppression() {
         .unwrap();
     assert_eq!(one["fp_memory"]["reason"], "not exploitable in our context");
 
+    let audit: serde_json::Value = auth(c.get(format!("{}/findings/{high_id}/audit", s.base)))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let audit_row = &audit["items"][0];
+    assert_eq!(audit_row["actor_id"], updated["triage_by"]);
+    assert_eq!(audit_row["action"], "triage.updated");
+    assert_eq!(audit_row["old_value"]["analyst_status"], "new");
+    assert_eq!(audit_row["new_value"]["analyst_status"], "false_positive");
+    assert_eq!(audit_row["reason"], "not exploitable in our context");
+
     // Run 2 → the same finding arrives AUTO-SUPPRESSED.
     let t2 = run_sevtest(&s, &auth).await;
     let fl2: serde_json::Value = auth(c.get(format!("{}/findings?task_id={t2}", s.base)))

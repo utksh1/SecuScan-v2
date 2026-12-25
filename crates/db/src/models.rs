@@ -170,6 +170,18 @@ pub struct FindingRow {
     pub confidence: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FindingChangeAuditRow {
+    pub id: String,
+    pub finding_id: String,
+    pub actor_id: String,
+    pub action: String,
+    pub old_value_json: String,
+    pub new_value_json: String,
+    pub reason: Option<String>,
+    pub changed_at: String,
+}
+
 impl FindingRow {
     pub fn severity(&self) -> Severity {
         Severity::parse(&self.severity).unwrap_or(Severity::Info)
