@@ -1,4 +1,4 @@
-.PHONY: build test fmt fmt-check clippy plugins-check frontend frontend-test verify e2e docker clean
+.PHONY: build test fmt fmt-check clippy plugins-check frontend frontend-test verify e2e docker gvm-setup gvm-start gvm-status gvm-stop gvm-logs gvm-update clean
 
 build: frontend
 	cargo build --release --workspace
@@ -34,6 +34,25 @@ e2e: frontend
 
 docker:
 	docker compose -f docker/docker-compose.yml up --build -d
+
+# Optional local Greenbone/OpenVAS evaluation stack for authorized fixture scans.
+gvm-setup:
+	scripts/gvm.sh setup
+
+gvm-start:
+	scripts/gvm.sh start
+
+gvm-status:
+	scripts/gvm.sh status
+
+gvm-stop:
+	scripts/gvm.sh stop
+
+gvm-logs:
+	scripts/gvm.sh logs
+
+gvm-update:
+	scripts/gvm.sh update
 
 clean:
 	cargo clean
