@@ -320,7 +320,32 @@ async fn run_workflow(
     repo::workflows::finish_run(&state.db, run_id, TaskStatus::Completed, None)
         .await
         .map_err(|e| e.to_string())?;
+    if let Err(error) = queue_workflow_report(state, user, run_id).await {
+        tracing::warn!("workflow run {run_id}: could not queue aggregate report: {error}");
+    }
     Ok(())
+}
+
+async fn queue_workflow_report(
+    state: &SharedState,
+    user: &CurrentUser,
+    run_id: &str,
+) -> Result<(), String> {
+    let tasks = repo::tasks::list(
+        &state.db,
+        &repo::tasks::TaskListFilters {
+            workflow_run_id: Some(run_id.to_string()),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let task_ids: Vec<String> = tasks.into_iter().map(|task| task.id).collect();
+    crate::report_jobs::queue_aggregate_pdf(state, &user.0.id, &task_ids).await
 }
 
 async fn workflow_run_visible(

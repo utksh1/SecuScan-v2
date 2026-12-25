@@ -69,8 +69,22 @@ pub fn list_tools(req: JsonRpcRequest) -> JsonRpcResponse {
             "type": "object",
             "properties": {
                 "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 100 },
+                "finding_ids": { "type": "array", "items": { "type": "string" }, "maxItems": 5000, "description": "Optional exact subset of findings belonging to task_ids." },
                 "format": { "type": "string", "enum": ["md", "json", "csv", "html", "sarif", "pdf", "docx", "xlsx"] },
-                "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] }
+                "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+                "group_by": { "type": "string", "enum": ["target", "vulnerability"] },
+                "executive": { "type": "boolean" },
+                "filters": { "type": "object", "properties": {
+                    "include_history": { "type": "boolean" },
+                    "include_how_to_reproduce": { "type": "boolean" },
+                    "include_false_positives": { "type": "boolean" },
+                    "include_informational": { "type": "boolean" },
+                    "include_unverified": { "type": "boolean" },
+                    "include_ignored": { "type": "boolean" },
+                    "include_accepted": { "type": "boolean" },
+                    "include_fixed": { "type": "boolean" },
+                    "include_tool_config": { "type": "boolean"}
+                }}
             },
             "required": ["task_ids", "format"]
         })),
@@ -643,6 +657,14 @@ mod tests {
         for format in ["md", "json", "csv", "html", "sarif", "pdf", "docx", "xlsx"] {
             assert!(formats.contains(&json!(format)));
         }
+        assert!(report["inputSchema"]["properties"]["finding_ids"].is_object());
+        assert!(report["inputSchema"]["properties"]["group_by"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("vulnerability")));
+        assert!(report["inputSchema"]["properties"]["filters"]["properties"]
+            .get("include_false_positives")
+            .is_some());
     }
 
     #[test]

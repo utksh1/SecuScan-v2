@@ -306,6 +306,10 @@ struct CreateEngagementReportRequest {
     severity: Option<String>,
     #[serde(default)]
     executive: bool,
+    #[serde(default)]
+    filters: Option<crate::reports_render::ReportFilters>,
+    #[serde(default)]
+    group_by: Option<String>,
 }
 
 async fn create_report(
@@ -353,6 +357,15 @@ async fn create_report(
             return Err(ApiError::BadRequest("unknown minimum severity".into()));
         }
     }
+    if let Some(group_by) = body.group_by.as_deref() {
+        if !matches!(group_by, "target" | "vulnerability") {
+            return Err(ApiError::BadRequest(
+                "group_by must be target or vulnerability".into(),
+            ));
+        }
+    }
+    let filters_json = serde_json::to_string(&body.filters.clone().unwrap_or_default())
+        .map_err(|e| ApiError::BadRequest(format!("invalid report filters: {e}")))?;
     let active = repo::reports::count_active_for_user(&state.db, &user.0.id).await?;
     if active >= MAX_ACTIVE_JOBS_PER_USER {
         return Err(ApiError::TooManyRequests(
@@ -391,6 +404,9 @@ async fn create_report(
             severity_filter: body.severity.as_deref(),
             executive: body.executive,
             manual_findings_json: Some(&manual_json),
+            filters_json: Some(&filters_json),
+            group_by: body.group_by.as_deref(),
+            finding_ids_json: None,
             webhook_url: None,
             webhook_secret: None,
         },

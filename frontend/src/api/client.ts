@@ -242,7 +242,25 @@ export const reportApi = {
       webhook_secret?: string
     },
   ) => request<ReportJob>(`/tasks/${taskId}/reports`, { method: 'POST', body }),
-  createAggregate: (body: { task_ids: string[]; format: string; severity?: string; executive?: boolean }) =>
+  createAggregate: (body: {
+    task_ids: string[]
+    format: string
+    severity?: string
+    executive?: boolean
+    group_by?: 'target' | 'vulnerability'
+    finding_ids?: string[]
+    filters?: {
+      include_history: boolean
+      include_how_to_reproduce: boolean
+      include_false_positives: boolean
+      include_informational: boolean
+      include_unverified: boolean
+      include_ignored: boolean
+      include_accepted: boolean
+      include_fixed: boolean
+      include_tool_config: boolean
+    }
+  }) =>
     request<ReportJob>('/reports', { method: 'POST', body }),
   remove: (id: string) => request<void>(`/reports/${id}`, { method: 'DELETE' }),
 }

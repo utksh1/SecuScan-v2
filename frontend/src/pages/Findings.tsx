@@ -176,6 +176,20 @@ export function FindingsPage() {
           data-testid="bulk-toolbar"
         >
           <span className="font-medium">{selected.size} selected</span>
+          <button
+            type="button"
+            className="rounded-md bg-blue-600 px-2 py-1 text-xs font-medium hover:bg-blue-500 disabled:opacity-50"
+            disabled={selected.size > 5000}
+            onClick={async () => {
+              const records = await Promise.all([...selected].map((id) => request<Finding>(`/findings/${id}`)))
+              const params = new URLSearchParams()
+              for (const id of selected) params.append('finding_id', id)
+              for (const id of new Set(records.map((finding) => finding.task_id))) params.append('task_id', id)
+              navigate(`/reports/new?${params.toString()}`)
+            }}
+          >
+            Build report from selection
+          </button>
           <select
             className="rounded-md bg-slate-800 px-2 py-1 text-xs ring-1 ring-slate-600"
             defaultValue=""

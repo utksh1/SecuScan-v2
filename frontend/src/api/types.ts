@@ -355,6 +355,9 @@ export interface ReportJob {
   task_id: string
   task_ids?: string[]
   executive?: boolean
+  group_by?: 'target' | 'vulnerability' | null
+  finding_ids?: string[]
+  filters?: Record<string, boolean>
   format: ReportFormat
   severity_filter: string | null
   status: ReportJobStatus

@@ -111,6 +111,12 @@ struct CreateAggregateJobRequest {
     severity: Option<String>,
     #[serde(default)]
     executive: bool,
+    #[serde(default)]
+    filters: Option<reports_render::ReportFilters>,
+    #[serde(default)]
+    group_by: Option<String>,
+    #[serde(default)]
+    finding_ids: Vec<String>,
 }
 
 async fn create_aggregate_job(
@@ -154,6 +160,36 @@ async fn create_aggregate_job(
     if let Some(severity) = &body.severity {
         validate_severity(severity)?;
     }
+    if let Some(group_by) = body.group_by.as_deref() {
+        if !matches!(group_by, "target" | "vulnerability") {
+            return Err(ApiError::BadRequest(
+                "group_by must be target or vulnerability".into(),
+            ));
+        }
+    }
+    let filters = body.filters.unwrap_or_default();
+    let filters_json = serde_json::to_string(&filters)
+        .map_err(|e| ApiError::BadRequest(format!("invalid report filters: {e}")))?;
+    if body.finding_ids.len() > 5000 {
+        return Err(ApiError::BadRequest(
+            "finding_ids may contain at most 5000 IDs".into(),
+        ));
+    }
+    let mut finding_ids = Vec::new();
+    for finding_id in &body.finding_ids {
+        if finding_ids.contains(finding_id) {
+            continue;
+        }
+        let finding = repo::findings::get(&state.db, finding_id).await?;
+        if !task_ids.contains(&finding.task_id) {
+            return Err(ApiError::BadRequest(
+                "selected findings must belong to one of the selected scans".into(),
+            ));
+        }
+        finding_ids.push(finding_id.clone());
+    }
+    let finding_ids_json = serde_json::to_string(&finding_ids)
+        .map_err(|e| ApiError::BadRequest(format!("invalid finding selection: {e}")))?;
     let active = repo::reports::count_active_for_user(&state.db, &user.0.id).await?;
     if active >= MAX_ACTIVE_JOBS_PER_USER {
         return Err(ApiError::TooManyRequests(format!(
@@ -170,6 +206,9 @@ async fn create_aggregate_job(
             severity_filter: body.severity.as_deref(),
             executive: body.executive,
             manual_findings_json: None,
+            filters_json: Some(&filters_json),
+            group_by: body.group_by.as_deref(),
+            finding_ids_json: Some(&finding_ids_json),
             webhook_url: None,
             webhook_secret: None,
         },
@@ -242,6 +281,9 @@ async fn create_job(
             severity_filter: body.severity.as_deref(),
             executive: false,
             manual_findings_json: None,
+            filters_json: None,
+            group_by: None,
+            finding_ids_json: None,
             webhook_url: webhook_url.as_deref(),
             webhook_secret: body.webhook_secret.as_deref(),
         },
