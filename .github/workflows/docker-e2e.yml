@@ -1,0 +1,36 @@
+name: docker-e2e
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  scanner-smoke:
+    name: Isolated Docker scanner regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate fixture matrix
+        run: node -e "const m=require('./docker/e2e/matrix.json'); if(m.schema_version!=='1.0'||m.cases.length<5) process.exit(1)"
+      - name: Run isolated API-to-report scanner smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          repetitions=1
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then repetitions=3; fi
+          for attempt in $(seq 1 "$repetitions"); do
+            echo "isolated scanner E2E run $attempt/$repetitions"
+            node scripts/e2e_docker.mjs
+          done
+

@@ -42,6 +42,7 @@ pattern = '^[a-zA-Z0-9][a-zA-Z0-9.:\[\]-]*$'
 message = "Must be a hostname or IP address"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = false
 consent_message = "People Hunter sends only normal HTTP GET requests and DNS lookups."

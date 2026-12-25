@@ -159,6 +159,7 @@ values = [".env*", ".git*", "backup*", "admin*", "wp-admin*", "phpmyadmin*", "se
 severity = "medium"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "ffuf sends one request per wordlist entry. Only scan authorized targets."

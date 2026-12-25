@@ -40,6 +40,7 @@ min = 500
 max = 30000
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Sends a handful of benign GET/OPTIONS requests to the target."

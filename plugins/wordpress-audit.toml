@@ -79,6 +79,7 @@ min = 1000
 max = 60000
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Only scan WordPress sites you own or are authorized to assess."

@@ -40,6 +40,7 @@ pattern = '^[a-zA-Z0-9, _-]*$'
 help = "Comma-separated selector names probed in addition to the built-in common list."
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "DNS lookups are sent to your configured resolver."

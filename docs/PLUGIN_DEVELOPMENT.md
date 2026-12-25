@@ -124,6 +124,7 @@ consent_message = "Explain what the operator is agreeing to."
 allowed_targets = ["127.0.0.1", "10.*.*.*", "192.168.0.0/16"]
 max_concurrent = 2                # parallel tasks of this plugin
 max_per_hour = 30                 # 0 = unlimited
+permission_schema_version = 1     # versioned capability vocabulary
 capabilities = ["network"]        # denied capabilities block task creation
 
 [dependencies]
@@ -133,6 +134,11 @@ binaries = ["mytool"]             # availability-checked at load & refresh
 > **Preset tables:** `[presets.<name>]` is a top-level table (a sibling of `[plugin]`,
 > `[engine]`, `[safety]`, not nested inside `[plugin]`). Each value must pass its
 > field's validation — checked at load time.
+
+Permission schema v1 accepts only `network`, `network.connect`, `http.request`,
+`filesystem`, `exploit`, and `exploit.attempt`. Omit capabilities to declare
+no permissions. See [Plugin execution security](PLUGIN_SECURITY.md) for the
+runtime enforcement boundary and platform limits.
 
 ## Command template semantics
 

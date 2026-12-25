@@ -103,6 +103,7 @@ values = [".env*", ".git*", ".svn*", ".aws*", "backup*", "admin*", "phpmyadmin*"
 severity = "medium"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Directory brute-forcing generates high request volumes. Only scan authorized targets."

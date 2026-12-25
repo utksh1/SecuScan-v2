@@ -69,6 +69,7 @@ default = true
 help = "Resolve candidate labels against the target's nameserver. Disabled in the Passive profile."
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Performs DNS queries for candidate subdomains and a passive crt.sh lookup."

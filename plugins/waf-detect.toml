@@ -72,6 +72,7 @@ values = ["*"]
 severity = "info"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "wafw00f sends a few benign detection requests."

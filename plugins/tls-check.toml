@@ -41,6 +41,7 @@ min = 500
 max = 30000
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Performs a single TLS handshake to the target."

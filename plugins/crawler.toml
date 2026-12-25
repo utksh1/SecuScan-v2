@@ -116,6 +116,7 @@ metadata_fields = [
 "500" = "medium"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "katana actively crawls the target site (may submit forms, follow links, execute JS in headless mode). Only scan authorized targets."

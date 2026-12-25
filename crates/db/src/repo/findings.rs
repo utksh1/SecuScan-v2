@@ -384,7 +384,7 @@ pub async fn list(pool: &SqlitePool, f: &FindingFilters) -> DbResult<Vec<Finding
             WHEN 'low' THEN 3 ELSE 4 END, f.created_at DESC, f.id DESC \
          LIMIT {p_lim} OFFSET {p_off}"
     );
-    let mut q = sqlx::query_as::<_, FindingRow>(&sql)
+    let mut q = sqlx::query_as::<_, FindingRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&f.task_id)
         .bind(&f.user_id)
         .bind(&f.kind)
@@ -429,7 +429,7 @@ pub async fn count(pool: &SqlitePool, f: &FindingFilters) -> DbResult<i64> {
            AND ({p_cat} IS NULL OR f.category = {p_cat}) \
            AND ({p_search} IS NULL OR f.title LIKE '%' || {p_search} || '%' OR f.description LIKE '%' || {p_search} || '%'){ws_clause}{sev_clause}"
     );
-    let mut q = sqlx::query_scalar::<_, i64>(&sql)
+    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&f.task_id)
         .bind(&f.user_id)
         .bind(&f.kind)
@@ -553,7 +553,7 @@ pub async fn bulk_update_status(
         sql.replace("COALESCE(?4_, triage_reason)", "triage_reason")
     };
     let ts = crate::now();
-    let mut q = sqlx::query(&sql)
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(status.label())
         .bind(triage_by)
         .bind(&ts);

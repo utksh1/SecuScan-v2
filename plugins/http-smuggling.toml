@@ -107,6 +107,7 @@ remediation = "Reject requests with both Content-Length and Transfer-Encoding. F
 category = "Request Smuggling"
 
 [safety]
+permission_schema_version = 1
 level = "exploit"
 requires_consent = true
 consent_message = "EXPLICIT AUTHORIZATION REQUIRED: smuggler sends crafted desync probes that can interfere with other users on shared infrastructure (proxies, CDNs, load balancers). Use only on systems you own or are contracted to test."

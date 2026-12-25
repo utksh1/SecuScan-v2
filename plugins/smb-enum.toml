@@ -96,6 +96,7 @@ remediation = "Enable SMB signing (required) and disable guest/anonymous access.
 category = "Misconfiguration"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "SMB enumeration talks to TCP 445 and may trigger IDS. Only scan authorized internal hosts."

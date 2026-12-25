@@ -355,10 +355,12 @@ pub async fn dashboard_summary(
         None => format!("SELECT status, COUNT(*) FROM tasks WHERE 1=1{ws_tasks} GROUP BY status"),
     };
     let counts: Vec<(String, i64)> = match (user_id, ws_id) {
-        (Some(u), Some(w)) => sqlx::query_as(&status_sql).bind(u).bind(w),
-        (Some(u), None) => sqlx::query_as(&status_sql).bind(u),
-        (None, Some(w)) => sqlx::query_as(&status_sql).bind(w),
-        (None, None) => sqlx::query_as(&status_sql),
+        (Some(u), Some(w)) => sqlx::query_as(sqlx::AssertSqlSafe(status_sql.as_str()))
+            .bind(u)
+            .bind(w),
+        (Some(u), None) => sqlx::query_as(sqlx::AssertSqlSafe(status_sql.as_str())).bind(u),
+        (None, Some(w)) => sqlx::query_as(sqlx::AssertSqlSafe(status_sql.as_str())).bind(w),
+        (None, None) => sqlx::query_as(sqlx::AssertSqlSafe(status_sql.as_str())),
     }
     .fetch_all(pool)
     .await?;
@@ -368,10 +370,12 @@ pub async fn dashboard_summary(
         None => format!("SELECT COUNT(*) FROM tasks WHERE 1=1{ws_tasks}"),
     };
     let tasks_total: i64 = match (user_id, ws_id) {
-        (Some(u), Some(w)) => sqlx::query_scalar(&total_sql).bind(u).bind(w),
-        (Some(u), None) => sqlx::query_scalar(&total_sql).bind(u),
-        (None, Some(w)) => sqlx::query_scalar(&total_sql).bind(w),
-        (None, None) => sqlx::query_scalar(&total_sql),
+        (Some(u), Some(w)) => sqlx::query_scalar(sqlx::AssertSqlSafe(total_sql.as_str()))
+            .bind(u)
+            .bind(w),
+        (Some(u), None) => sqlx::query_scalar(sqlx::AssertSqlSafe(total_sql.as_str())).bind(u),
+        (None, Some(w)) => sqlx::query_scalar(sqlx::AssertSqlSafe(total_sql.as_str())).bind(w),
+        (None, None) => sqlx::query_scalar(sqlx::AssertSqlSafe(total_sql.as_str())),
     }
     .fetch_one(pool)
     .await?;
@@ -388,10 +392,12 @@ pub async fn dashboard_summary(
         ),
     };
     let sev: Vec<(String, i64)> = match (user_id, ws_id) {
-        (Some(u), Some(w)) => sqlx::query_as(&sev_sql).bind(u).bind(w),
-        (Some(u), None) => sqlx::query_as(&sev_sql).bind(u),
-        (None, Some(w)) => sqlx::query_as(&sev_sql).bind(w),
-        (None, None) => sqlx::query_as(&sev_sql),
+        (Some(u), Some(w)) => sqlx::query_as(sqlx::AssertSqlSafe(sev_sql.as_str()))
+            .bind(u)
+            .bind(w),
+        (Some(u), None) => sqlx::query_as(sqlx::AssertSqlSafe(sev_sql.as_str())).bind(u),
+        (None, Some(w)) => sqlx::query_as(sqlx::AssertSqlSafe(sev_sql.as_str())).bind(w),
+        (None, None) => sqlx::query_as(sqlx::AssertSqlSafe(sev_sql.as_str())),
     }
     .fetch_all(pool)
     .await?;
@@ -407,10 +413,12 @@ pub async fn dashboard_summary(
         ),
     };
     let new_findings: i64 = match (user_id, ws_id) {
-        (Some(u), Some(w)) => sqlx::query_scalar(&new_sql).bind(u).bind(w),
-        (Some(u), None) => sqlx::query_scalar(&new_sql).bind(u),
-        (None, Some(w)) => sqlx::query_scalar(&new_sql).bind(w),
-        (None, None) => sqlx::query_scalar(&new_sql),
+        (Some(u), Some(w)) => sqlx::query_scalar(sqlx::AssertSqlSafe(new_sql.as_str()))
+            .bind(u)
+            .bind(w),
+        (Some(u), None) => sqlx::query_scalar(sqlx::AssertSqlSafe(new_sql.as_str())).bind(u),
+        (None, Some(w)) => sqlx::query_scalar(sqlx::AssertSqlSafe(new_sql.as_str())).bind(w),
+        (None, None) => sqlx::query_scalar(sqlx::AssertSqlSafe(new_sql.as_str())),
     }
     .fetch_one(pool)
     .await?;

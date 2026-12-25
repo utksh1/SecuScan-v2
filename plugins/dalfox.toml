@@ -105,6 +105,7 @@ low = "low"
 info = "info"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "dalfox sends active XSS probe payloads. Only scan authorized targets."

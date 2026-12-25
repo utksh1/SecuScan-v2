@@ -1,0 +1,15 @@
+[advisories]
+# Review owner: SecuScan maintainers. Follow-up: issue #48.
+# Expiry: 2027-01-24 UTC (30 days after initial review).
+# These report writers do not read user-supplied PDF or ZIP files.
+ignore = [
+    "RUSTSEC-2026-0187", # lopdf stack depth; constructs app-generated PDF output only
+    "RUSTSEC-2026-0545", # zip AES authentication; DOCX writer only
+    "RUSTSEC-2026-0546", # zip extraction traversal; DOCX writer only
+    "RUSTSEC-2026-0547", # zip decoder allocation; DOCX writer only
+    "RUSTSEC-2026-0548", # zip stream extraction path mismatch; DOCX writer only
+    "RUSTSEC-2026-0429", # zip extraction abort; DOCX writer only
+    "RUSTSEC-2026-0367", # zip extraction mode bits; DOCX writer only
+    "RUSTSEC-2026-0368", # zip extraction symlink traversal; DOCX writer only
+    "RUSTSEC-2026-0369", # zip extraction symlink permissions; DOCX writer only
+]

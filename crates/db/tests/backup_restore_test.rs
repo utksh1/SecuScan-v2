@@ -412,7 +412,7 @@ async fn online_wal_backup_and_restore_preserves_integrity_fks_and_data() {
     let mut source_counts = Vec::new();
     for t in tables {
         let sql = format!("SELECT COUNT(*) FROM \"{t}\"");
-        let c: i64 = sqlx::query_scalar(&sql)
+        let c: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_one(&source_pool)
             .await
             .unwrap();
@@ -473,7 +473,7 @@ async fn online_wal_backup_and_restore_preserves_integrity_fks_and_data() {
     // Verify exact row-count parity across all populated tables.
     for (t, expected_count) in &source_counts {
         let sql = format!("SELECT COUNT(*) FROM \"{t}\"");
-        let actual: i64 = sqlx::query_scalar(&sql)
+        let actual: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_one(&restored_pool)
             .await
             .unwrap();

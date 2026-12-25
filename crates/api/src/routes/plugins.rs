@@ -80,6 +80,7 @@ pub fn manifest_to_json(m: &PluginManifest, enabled: bool, global_consent: bool)
             "max_concurrent": m.safety.max_concurrent,
             "max_per_hour": m.safety.max_per_hour,
             "capabilities": m.safety.capabilities,
+            "permission_schema_version": m.safety.permission_schema_version,
         },
         "dependencies": { "binaries": m.dependencies.binaries },
         "available": m.available,

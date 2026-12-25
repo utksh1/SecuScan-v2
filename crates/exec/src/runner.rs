@@ -21,12 +21,24 @@ use tokio_util::sync::CancellationToken;
 
 /// Default output capture cap (8 MiB, parity with the v1 sandbox).
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Per-process address-space ceiling for CLI plugins (2 GiB by default).
+pub const DEFAULT_MAX_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum size of one file a CLI plugin may create (128 MiB by default).
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum aggregate size of files in the task's private working directory.
+pub const DEFAULT_MAX_TEMP_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct RunOpts {
     pub timeout: Duration,
     pub cancel: CancellationToken,
     pub max_output_bytes: usize,
+    /// Per-child memory limit where the operating system exposes RLIMIT_AS.
+    pub max_memory_bytes: u64,
+    /// Per-file write limit where the operating system exposes RLIMIT_FSIZE.
+    pub max_file_bytes: u64,
+    /// Aggregate bytes allowed under the private task directory.
+    pub max_temp_bytes: u64,
     /// Extra env vars to inject (used by tests; kept minimal by design).
     pub env: Vec<(String, String)>,
     /// Non-zero exit codes the tool's contract documents as non-error
@@ -45,6 +57,9 @@ impl Default for RunOpts {
             timeout: Duration::from_secs(300),
             cancel: CancellationToken::new(),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            max_temp_bytes: DEFAULT_MAX_TEMP_BYTES,
             env: Vec::new(),
             ok_exit_codes: Vec::new(),
             soft_timeout: None,
@@ -96,15 +111,13 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
         .current_dir(&workdir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        // Never point a scanner at the server user's real home directory.
+        .env("HOME", workdir.path())
         .env(
             "LANG",
             std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()),
         )
-        .env(
-            "TMPDIR",
-            std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into()),
-        )
+        .env("TMPDIR", workdir.path())
         .env("SECUSCAN_TASK", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -115,6 +128,28 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
     // and sqlmap spawn children of their own) instead of orphaning it.
     #[cfg(unix)]
     cmd.as_std_mut().process_group(0);
+    #[cfg(unix)]
+    {
+        let cpu_seconds = opts.timeout.as_secs().saturating_add(1).max(1);
+        #[cfg(target_os = "linux")]
+        let memory_bytes = opts.max_memory_bytes;
+        let file_bytes = opts.max_file_bytes.min(opts.max_temp_bytes);
+        unsafe {
+            cmd.as_std_mut().pre_exec(move || {
+                set_resource_limit(libc::RLIMIT_CPU, cpu_seconds)?;
+                #[cfg(target_os = "linux")]
+                set_resource_limit(libc::RLIMIT_DATA, memory_bytes)?;
+                set_resource_limit(libc::RLIMIT_FSIZE, file_bytes)?;
+                set_resource_limit(libc::RLIMIT_CORE, 0)?;
+                set_resource_limit(libc::RLIMIT_NOFILE, 128)?;
+                #[cfg(target_os = "linux")]
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     for (k, v) in &opts.env {
         cmd.env(k, v);
     }
@@ -160,6 +195,8 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
         buf_err.clone(),
     ));
 
+    let task_dir = workdir.path().to_path_buf();
+
     // Wait for exit, timeout, or cancellation. Both interrupt paths
     // terminate the whole process group (issue #9), not just the direct
     // child — grandchildren must not survive the scan.
@@ -181,13 +218,27 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
             terminate_tree(&mut child).await;
             WaitResult::Timeout
         }
+        _ = monitor_temp_dir(task_dir, opts.max_temp_bytes) => {
+            terminate_tree(&mut child).await;
+            WaitResult::TempLimitExceeded
+        }
         status = child.wait() => {
             match status {
                 // Preserve None for signal deaths (issue #11): the old
                 // `or_else(|| Some(-1))` mapping meant the signal-detection
                 // arm below could never fire and signal-killed tools were
                 // reported as Completed with exit code -1.
-                Ok(s) => WaitResult::Exited(s.code()),
+                Ok(s) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::ExitStatusExt as _;
+                        WaitResult::Exited(s.code(), s.signal())
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        WaitResult::Exited(s.code(), None)
+                    }
+                }
                 Err(e) => WaitResult::SpawnErr(e),
             }
         }
@@ -210,15 +261,27 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
     let truncated = buf_out.was_truncated() || buf_err.was_truncated();
 
     match wait_result {
-        WaitResult::Exited(code) => {
+        WaitResult::Exited(code, signal) => {
             // A child killed by a signal (code None, not success) crashed.
             if code.is_none() {
+                #[cfg(unix)]
+                let file_size_signal = signal == Some(libc::SIGXFSZ);
+                #[cfg(not(unix))]
+                let file_size_signal = false;
                 return CliOutcome {
                     status: TaskStatus::Failed,
                     exit_code: Some(-1),
                     output,
                     truncated,
-                    error: Some("process terminated by a signal (crash or OOM kill)".into()),
+                    error: Some(if file_size_signal {
+                        "task temporary storage exceeded its per-file limit; the process was killed"
+                            .into()
+                    } else {
+                        format!(
+                            "process terminated by signal {:?} (crash or resource limit)",
+                            signal
+                        )
+                    }),
                     timeout_fired: false,
                 };
             }
@@ -268,6 +331,17 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
             error: None,
             timeout_fired: true,
         },
+        WaitResult::TempLimitExceeded => CliOutcome {
+            status: TaskStatus::Failed,
+            exit_code: None,
+            output,
+            truncated,
+            error: Some(format!(
+                "task temporary storage exceeded {} bytes; the process tree was killed",
+                opts.max_temp_bytes
+            )),
+            timeout_fired: false,
+        },
         WaitResult::Cancelled => CliOutcome {
             status: TaskStatus::Cancelled,
             exit_code: None,
@@ -288,11 +362,72 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
 }
 
 enum WaitResult {
-    Exited(Option<i32>),
+    Exited(Option<i32>, Option<i32>),
     Timeout,
     SoftTimeout,
+    TempLimitExceeded,
     Cancelled,
     SpawnErr(std::io::Error),
+}
+
+#[cfg(unix)]
+#[cfg(target_os = "linux")]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(not(target_os = "linux"))]
+type RlimitResource = libc::c_int;
+
+#[cfg(unix)]
+fn set_resource_limit(resource: RlimitResource, bytes_or_seconds: u64) -> std::io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: bytes_or_seconds as libc::rlim_t,
+        rlim_max: bytes_or_seconds as libc::rlim_t,
+    };
+    // SAFETY: `limit` is a valid, initialized rlimit value and setrlimit does
+    // not retain the pointer after returning.
+    if unsafe { libc::setrlimit(resource, &limit) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+async fn monitor_temp_dir(path: std::path::PathBuf, max_bytes: u64) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if task_dir_size(&path, max_bytes) > max_bytes {
+            return;
+        }
+    }
+}
+
+fn task_dir_size(root: &std::path::Path, stop_after: u64) -> u64 {
+    let mut pending = vec![root.to_path_buf()];
+    let mut total = 0u64;
+    let mut visited = 0usize;
+    while let Some(path) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 100_000 {
+                return stop_after.saturating_add(1);
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                pending.push(entry.path());
+            } else if file_type.is_file() {
+                let Ok(meta) = entry.metadata() else { continue };
+                total = total.saturating_add(meta.len());
+                if total > stop_after {
+                    return total;
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Grace window a group gets to exit on SIGTERM before SIGKILL. Short enough
@@ -706,6 +841,31 @@ mod tests {
         .await;
         assert!(out.truncated, "expected truncation flag");
         assert!(out.output.len() <= 1100, "output len {}", out.output.len());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn task_temp_directory_is_private_and_storage_is_bounded() {
+        let (s, _rx) = sink();
+        let out = run_cli(
+            &argv(
+                "sh",
+                &[
+                    "-c",
+                    "while :; do printf 1234567890 >> \"$TMPDIR/blob\"; done",
+                ],
+            ),
+            RunOpts {
+                max_temp_bytes: 4 * 1024,
+                timeout: Duration::from_secs(5),
+                ..RunOpts::default()
+            },
+            &s,
+        )
+        .await;
+        assert_eq!(out.status, TaskStatus::Failed);
+        let error = out.error.unwrap_or_default();
+        assert!(error.contains("temporary storage exceeded"), "{error}");
     }
 
     #[tokio::test]

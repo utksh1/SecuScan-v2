@@ -23,10 +23,19 @@ use secuscan_core::manifest::PluginManifest;
 use secuscan_core::models::{now_iso, Finding, TaskStatus};
 use std::collections::BTreeMap;
 
+pub(crate) fn tls_provider() -> rustls::crypto::CryptoProvider {
+    // SecuScan explicitly selects ring for compatibility across the client
+    // and server TLS stacks. Ring does not offer the newer post-quantum
+    // groups, which is why rustls marks its default-provider helper.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    provider
+}
+
 /// Install the process-wide rustls crypto provider (ring). Must be called
 /// once before any TLS client is built; safe to call repeatedly.
 pub fn init_tls() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = tls_provider().install_default();
 }
 
 /// Result of executing one task.

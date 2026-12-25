@@ -16,11 +16,36 @@ pub const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 pub const MAX_FIELDS: usize = 64;
 pub const MAX_PRESETS: usize = 32;
 
+const CAPABILITIES_V1: &[&str] = &[
+    "network",
+    "network.connect",
+    "http.request",
+    "filesystem",
+    "exploit",
+    "exploit.attempt",
+];
+
 /// Validate a manifest in place (structural checks are handled by serde;
 /// this performs cross-reference and semantic checks). Returns every problem
 /// found; the manifest must be rejected when the vector is non-empty.
 pub fn validate_manifest(m: &PluginManifest) -> Vec<String> {
     let mut errs = Vec::new();
+
+    if m.safety.permission_schema_version != 1 {
+        errs.push(format!(
+            "unsupported safety.permission_schema_version {}; supported version is 1",
+            m.safety.permission_schema_version
+        ));
+    }
+    let mut seen_capabilities = HashSet::new();
+    for capability in &m.safety.capabilities {
+        if !CAPABILITIES_V1.contains(&capability.as_str()) {
+            errs.push(format!("unknown v1 safety capability `{capability}`"));
+        }
+        if !seen_capabilities.insert(capability) {
+            errs.push(format!("duplicate safety capability `{capability}`"));
+        }
+    }
 
     // --- plugin identity -------------------------------------------------
     let id = &m.plugin.id;

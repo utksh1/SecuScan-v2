@@ -53,6 +53,7 @@ max = 1440
 placeholder = "1440 (60 days)"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = false
 consent_message = "OOB handlers are passive listeners -- no packets are sent to the target."

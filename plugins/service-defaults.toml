@@ -87,6 +87,7 @@ remediation = "Require credentials, disable guest/anonymous, and close unused li
 category = "Authentication"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Probes well-known service ports with nmap default-access scripts. Only scan authorized hosts."
