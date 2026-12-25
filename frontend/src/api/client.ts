@@ -114,9 +114,11 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
 // --- auth API -------------------------------------------------------------------
 
 export interface LoginResponse {
-  access_token: string
-  token_type: string
-  user: User
+  access_token?: string
+  token_type?: string
+  user?: User
+  two_factor_required?: boolean
+  challenge_token?: string
 }
 
 export const authApi = {
@@ -125,7 +127,17 @@ export const authApi = {
       method: 'POST',
       body: { email, password },
     })
-    accessToken = body.access_token
+    accessToken = body.access_token ?? null
+    return body
+  },
+  completeTotp: async (challengeToken: string, code: string, recovery = false) => {
+    const body = await request<LoginResponse>('/auth/login/totp', {
+      method: 'POST',
+      body: recovery
+        ? { challenge_token: challengeToken, recovery_code: code }
+        : { challenge_token: challengeToken, code },
+    })
+    accessToken = body.access_token ?? null
     return body
   },
   async logout(): Promise<void> {

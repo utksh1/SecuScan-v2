@@ -20,6 +20,7 @@ pub mod seed;
 pub mod sniper_engine;
 pub mod state;
 pub mod static_files;
+pub mod totp;
 pub mod vpn_manager;
 
 use crate::state::SharedState;

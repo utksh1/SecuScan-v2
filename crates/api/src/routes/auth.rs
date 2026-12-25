@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 pub fn router() -> axum::Router<SharedState> {
     axum::Router::new()
         .route("/auth/login", axum::routing::post(login))
+        .route("/auth/login/totp", axum::routing::post(login_totp))
         .route("/auth/refresh", axum::routing::post(refresh))
         .route("/auth/logout", axum::routing::post(logout))
         .route("/auth/me", axum::routing::get(me))
@@ -29,6 +30,10 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/auth/api-keys", axum::routing::get(list_api_keys))
         .route("/auth/api-keys/:id", axum::routing::delete(revoke_api_key))
         .route("/auth/password", axum::routing::post(change_password))
+        .route("/auth/totp/status", axum::routing::get(totp_status))
+        .route("/auth/totp/enroll", axum::routing::post(totp_enroll))
+        .route("/auth/totp/confirm", axum::routing::post(totp_confirm))
+        .route("/auth/totp/disable", axum::routing::post(totp_disable))
 }
 
 #[derive(Deserialize)]
@@ -184,6 +189,21 @@ async fn login(
         (Some(u), true) => u,
         _ => return Err(ApiError::Unauthorized("invalid email or password".into())),
     };
+    if let Some((_, true, _)) = repo::users::totp_config(&state.db, &user.id).await? {
+        let challenge = new_refresh_token();
+        let expires = (chrono::Utc::now() + chrono::Duration::minutes(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        repo::users::create_totp_challenge(&state.db, &sha256_hex(&challenge), &user.id, &expires)
+            .await?;
+        return Ok((
+            HeaderMap::new(),
+            Json(serde_json::json!({
+                "two_factor_required": true,
+                "challenge_token": challenge,
+                "expires_in": 300,
+            })),
+        ));
+    }
     let access = issue_access_token(&state.config.jwt_secret, &user.id, &user.role)?;
     let refresh = new_refresh_token();
     repo::users::insert_refresh_token(
@@ -205,6 +225,101 @@ async fn login(
     let mut hm = HeaderMap::new();
     if let Ok(v) = header::HeaderValue::from_str(&cookie.to_string()) {
         hm.insert(header::SET_COOKIE, v);
+    }
+    Ok((
+        hm,
+        Json(serde_json::json!({
+            "access_token": access,
+            "token_type": "bearer",
+            "user": UserDto::from_row(&user),
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct TotpLoginRequest {
+    challenge_token: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    recovery_code: Option<String>,
+}
+
+async fn login_totp(
+    State(state): State<SharedState>,
+    Json(req): Json<TotpLoginRequest>,
+) -> ApiResult<(HeaderMap, Json<serde_json::Value>)> {
+    if req.challenge_token.is_empty() || (req.code.is_some() == req.recovery_code.is_some()) {
+        return Err(ApiError::BadRequest(
+            "provide a challenge token and exactly one TOTP or recovery code".into(),
+        ));
+    }
+    let challenge_hash = sha256_hex(&req.challenge_token);
+    let user_id = repo::users::find_totp_challenge(&state.db, &challenge_hash)
+        .await?
+        .ok_or_else(|| {
+            ApiError::Unauthorized("invalid or expired second-factor challenge".into())
+        })?;
+    let user = repo::users::find_by_id(&state.db, &user_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::Unauthorized("invalid or expired second-factor challenge".into())
+        })?;
+    if !repo::users::attempt_totp_challenge(&state.db, &challenge_hash).await? {
+        return Err(ApiError::TooManyRequests(
+            "second-factor challenge expired or exceeded five attempts".into(),
+        ));
+    }
+    let (encrypted, enabled, _) = repo::users::totp_config(&state.db, &user_id)
+        .await?
+        .ok_or_else(|| ApiError::Unauthorized("second factor is not enabled".into()))?;
+    if !enabled {
+        return Err(ApiError::Unauthorized(
+            "second factor is not enabled".into(),
+        ));
+    }
+    if let Some(code) = req.code.as_deref() {
+        let secret = crate::totp::decrypt_secret(&state.config.jwt_secret, &encrypted)
+            .map_err(ApiError::Internal)?;
+        if !crate::totp::verify_code(&secret, code) {
+            return Err(ApiError::Unauthorized("invalid second-factor code".into()));
+        }
+    } else if let Some(code) = req.recovery_code.as_deref() {
+        if !repo::users::consume_totp_recovery_code(
+            &state.db,
+            &user_id,
+            &crate::totp::recovery_hash(code),
+        )
+        .await?
+        {
+            return Err(ApiError::Unauthorized("invalid recovery code".into()));
+        }
+    }
+    if !repo::users::consume_totp_challenge(&state.db, &challenge_hash, &user_id).await? {
+        return Err(ApiError::Unauthorized(
+            "second-factor challenge was already used".into(),
+        ));
+    }
+    let access = issue_access_token(&state.config.jwt_secret, &user.id, &user.role)?;
+    let refresh = new_refresh_token();
+    repo::users::insert_refresh_token(
+        &state.db,
+        &secuscan_db::new_id(),
+        &user.id,
+        &sha256_hex(&refresh),
+        &refresh_expiry_iso(),
+    )
+    .await?;
+    let cookie = Cookie::build((REFRESH_COOKIE, refresh))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .secure(state.config.cookie_secure)
+        .max_age(time::Duration::seconds(REFRESH_TTL_SECS))
+        .build();
+    let mut hm = HeaderMap::new();
+    if let Ok(value) = header::HeaderValue::from_str(&cookie.to_string()) {
+        hm.insert(header::SET_COOKIE, value);
     }
     Ok((
         hm,
@@ -325,6 +440,109 @@ async fn register(
     let hash = hash_password(&req.password)?;
     let user = repo::users::create(&state.db, &req.email, &req.name, &hash, "scanner").await?;
     Ok((StatusCode::CREATED, Json(UserDto::from_row(&user))))
+}
+
+async fn totp_status(
+    State(state): State<SharedState>,
+    crate::auth::extractor::CurrentUser(user): crate::auth::extractor::CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    let config = repo::users::totp_config(&state.db, &user.id).await?;
+    let (enabled, remaining) = config
+        .map(|(_, enabled, hashes)| {
+            let count = serde_json::from_str::<Vec<String>>(&hashes)
+                .map(|codes| codes.len())
+                .unwrap_or(0);
+            (enabled, count)
+        })
+        .unwrap_or((false, 0));
+    Ok(Json(
+        serde_json::json!({"enabled": enabled, "recovery_codes_remaining": remaining}),
+    ))
+}
+
+async fn totp_enroll(
+    State(state): State<SharedState>,
+    crate::auth::extractor::CurrentUser(user): crate::auth::extractor::CurrentUser,
+) -> ApiResult<Json<serde_json::Value>> {
+    if matches!(
+        repo::users::totp_config(&state.db, &user.id).await?,
+        Some((_, true, _))
+    ) {
+        return Err(ApiError::Conflict(
+            "two-factor authentication is already enabled".into(),
+        ));
+    }
+    let secret = crate::totp::new_secret();
+    let encrypted = crate::totp::encrypt_secret(&state.config.jwt_secret, &secret)
+        .map_err(ApiError::Internal)?;
+    let (recovery_codes, hashes) = crate::totp::recovery_codes();
+    repo::users::save_totp_pending(&state.db, &user.id, &encrypted, &hashes).await?;
+    Ok(Json(serde_json::json!({
+        "secret": secret,
+        "otpauth_uri": crate::totp::otpauth_uri(&user.email, &secret),
+        "recovery_codes": recovery_codes,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TotpCodeRequest {
+    code: String,
+}
+
+async fn totp_confirm(
+    State(state): State<SharedState>,
+    crate::auth::extractor::CurrentUser(user): crate::auth::extractor::CurrentUser,
+    Json(req): Json<TotpCodeRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (encrypted, enabled, _) = repo::users::totp_config(&state.db, &user.id)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("start two-factor enrollment first".into()))?;
+    if enabled {
+        return Err(ApiError::Conflict(
+            "two-factor authentication is already enabled".into(),
+        ));
+    }
+    let secret = crate::totp::decrypt_secret(&state.config.jwt_secret, &encrypted)
+        .map_err(ApiError::Internal)?;
+    if !crate::totp::verify_code(&secret, &req.code) {
+        return Err(ApiError::Unauthorized("invalid authenticator code".into()));
+    }
+    repo::users::enable_totp(&state.db, &user.id).await?;
+    Ok(Json(serde_json::json!({"enabled": true})))
+}
+
+#[derive(Deserialize)]
+struct DisableTotpRequest {
+    current_password: String,
+    code: String,
+}
+
+async fn totp_disable(
+    State(state): State<SharedState>,
+    crate::auth::extractor::CurrentUser(user): crate::auth::extractor::CurrentUser,
+    Json(req): Json<DisableTotpRequest>,
+) -> ApiResult<StatusCode> {
+    if !verify_password(&req.current_password, &user.password_hash) {
+        return Err(ApiError::Unauthorized(
+            "current password did not match".into(),
+        ));
+    }
+    let (encrypted, enabled, _) = repo::users::totp_config(&state.db, &user.id)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest("two-factor authentication is not enabled".into()))?;
+    if !enabled {
+        return Err(ApiError::BadRequest(
+            "two-factor authentication is not enabled".into(),
+        ));
+    }
+    let secret = crate::totp::decrypt_secret(&state.config.jwt_secret, &encrypted)
+        .map_err(ApiError::Internal)?;
+    if !crate::totp::verify_code(&secret, &req.code) {
+        return Err(ApiError::Unauthorized("invalid authenticator code".into()));
+    }
+    repo::users::disable_totp(&state.db, &user.id).await?;
+    repo::users::delete_all_refresh_tokens_for_user(&state.db, &user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // --- API keys -------------------------------------------------------------

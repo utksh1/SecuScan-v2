@@ -19,32 +19,36 @@ import {
   FileJson,
   Globe,
   Radio,
+  Search,
 } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { useWorkspace } from '@/auth/WorkspaceContext'
+import { useShortcuts } from '@/hooks/useShortcuts'
+import { useI18n } from '@/i18n'
 import { cn } from '@/utils/format'
 import type { ReactNode } from 'react'
 import { useState, useEffect, useRef } from 'react'
 
 const NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/scanners', label: 'Scanners', icon: Blocks },
-  { to: '/tasks/new', label: 'New Task', icon: CirclePlus },
-  { to: '/tasks', label: 'Tasks', icon: ListChecks, end: true },
-  { to: '/findings', label: 'Findings', icon: ShieldAlert },
-  { to: '/sniper', label: 'Sniper', icon: Zap },
-  { to: '/targets', label: 'Targets', icon: Crosshair, end: true },
-  { to: '/surface', label: 'Attack Surface', icon: Globe },
-  { to: '/handlers', label: 'OOB Handlers', icon: Radio },
-  { to: '/reports', label: 'Reports', icon: FileSpreadsheet },
-  { to: '/schedules', label: 'Schedules', icon: CalendarClock },
-  { to: '/workflows', label: 'Workflows', icon: GitBranch },
-  { to: '/vpn', label: 'VPN', icon: Network },
-  { to: '/settings', label: 'Settings', icon: Settings },
-  { to: '/api/v1/openapi', label: 'API Spec', icon: FileJson, external: true },
+  { to: '/', label: 'nav.dashboard', icon: LayoutDashboard, end: true },
+  { to: '/scanners', label: 'nav.scanners', icon: Blocks },
+  { to: '/tasks/new', label: 'nav.newTask', icon: CirclePlus },
+  { to: '/tasks', label: 'nav.tasks', icon: ListChecks, end: true },
+  { to: '/findings', label: 'nav.findings', icon: ShieldAlert },
+  { to: '/sniper', label: 'nav.sniper', icon: Zap },
+  { to: '/targets', label: 'nav.targets', icon: Crosshair, end: true },
+  { to: '/surface', label: 'nav.surface', icon: Globe },
+  { to: '/handlers', label: 'nav.handlers', icon: Radio },
+  { to: '/reports', label: 'nav.reports', icon: FileSpreadsheet },
+  { to: '/schedules', label: 'nav.schedules', icon: CalendarClock },
+  { to: '/workflows', label: 'nav.workflows', icon: GitBranch },
+  { to: '/vpn', label: 'nav.vpn', icon: Network },
+  { to: '/settings', label: 'nav.settings', icon: Settings },
+  { to: '/api/v1/openapi', label: 'nav.apiSpec', icon: FileJson, external: true },
 ]
 
 function WorkspaceSwitcher() {
+  const { t } = useI18n()
   const { workspaces, selected, select } = useWorkspace()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -59,7 +63,7 @@ function WorkspaceSwitcher() {
   }, [])
 
   const currentName =
-    selected === 'personal' ? 'Personal' : (workspaces.find((w) => w.id === selected)?.name ?? 'Personal')
+    selected === 'personal' ? t('common.personal') : (workspaces.find((w) => w.id === selected)?.name ?? t('common.personal'))
 
   return (
     <div className="relative px-3 pb-3" ref={ref}>
@@ -93,7 +97,7 @@ function WorkspaceSwitcher() {
                 : 'text-slate-300 hover:bg-slate-700/60',
             )}
           >
-            <span>Personal</span>
+            <span>{t('common.personal')}</span>
           </button>
           {workspaces.map((w) => (
             <button
@@ -127,6 +131,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const { paletteOpen, setPaletteOpen, helpOpen, setHelpOpen } = useShortcuts()
+  const { locale, setLocale, t } = useI18n()
 
   const pageTitle =
     NAV.find((n) => (n.end ? n.to === location.pathname : location.pathname.startsWith(n.to)))
@@ -159,7 +165,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-400 transition-colors hover:bg-surface-sidebar-hover hover:text-slate-100"
               >
                 <item.icon className="h-4 w-4" />
-                {item.label}
+                {t(item.label)}
               </a>
             ) : (
               <NavLink
@@ -176,7 +182,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 }
               >
                 <item.icon className="h-4 w-4" />
-                {item.label}
+                {t(item.label)}
               </NavLink>
             ),
           )}
@@ -208,13 +214,51 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Content */}
       <div className="ml-60 flex min-h-screen flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-slate-200 bg-white/80 px-6 backdrop-blur">
-          <h1 className="text-sm font-semibold text-slate-800">{pageTitle}</h1>
+          <h1 className="text-sm font-semibold text-slate-800">{t(pageTitle)}</h1>
           <div className="text-xs text-slate-400">
-            Authorized use only · <span className="text-slate-500">{user?.email}</span>
+            <button className="mr-3 rounded border border-slate-200 px-2 py-1 hover:bg-slate-50" onClick={() => setPaletteOpen(true)} title="Open command palette (⌘K / Ctrl+K)">
+              <Search className="mr-1 inline h-3 w-3" />⌘K
+            </button>
+            <button className="mr-3 rounded border border-slate-200 px-2 py-1 hover:bg-slate-50" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts">?</button>
+            <select aria-label="Language" className="mr-3 rounded border border-slate-200 bg-white px-2 py-1" value={locale} onChange={(event) => setLocale(event.target.value as 'en' | 'es')}>
+              <option value="en">English</option><option value="es">Español</option>
+            </select>
+            {t('common.authorizedOnly')} · <span className="text-slate-500">{user?.email}</span>
           </div>
         </header>
         <main className="flex-1 p-6">{children}</main>
       </div>
+      {paletteOpen && <CommandPalette close={() => setPaletteOpen(false)} />}
+      {helpOpen && <ShortcutHelp close={() => setHelpOpen(false)} />}
     </div>
   )
+}
+
+function CommandPalette({ close }: { close: () => void }) {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const [query, setQuery] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => inputRef.current?.focus(), [])
+  const items = NAV.filter((item) => !(item as { external?: boolean }).external && t(item.label).toLowerCase().includes(query.toLowerCase()))
+  return <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 px-4 pt-[15vh]" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
+      <div role="dialog" aria-modal="true" aria-label="Command palette" className="w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl">
+      <input ref={inputRef} className="w-full border-b border-slate-200 px-4 py-3 outline-none" placeholder="Go to a page…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && items[0]) { navigate(items[0].to); close() } }} />
+      <div className="max-h-80 overflow-auto p-2">{items.map((item) => <button key={item.to} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-slate-100" onClick={() => { navigate(item.to); close() }}><item.icon className="h-4 w-4 text-slate-500" />{t(item.label)}</button>)}{!items.length && <p className="p-3 text-sm text-slate-500">No matching pages</p>}</div>
+      <div className="border-t border-slate-100 px-4 py-2 text-xs text-slate-400">Escape to close · Tab to browse · Enter to open</div>
+    </div>
+  </div>
+}
+
+function ShortcutHelp({ close }: { close: () => void }) {
+  const { t } = useI18n()
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/50 px-4" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
+    <section role="dialog" aria-modal="true" aria-labelledby="shortcut-title" className="card w-full max-w-md space-y-3 p-5">
+      <h2 id="shortcut-title" className="font-semibold">{t('shortcuts.title')}</h2>
+      <p className="flex justify-between text-sm"><span>{t('shortcuts.palette')}</span><kbd>⌘K / Ctrl+K</kbd></p>
+      <p className="flex justify-between text-sm"><span>{t('shortcuts.help')}</span><kbd>?</kbd></p>
+      <p className="flex justify-between text-sm"><span>{t('shortcuts.close')}</span><kbd>Esc</kbd></p>
+      <button className="btn-secondary" onClick={close}>Close</button>
+    </section>
+  </div>
 }

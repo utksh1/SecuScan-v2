@@ -32,6 +32,7 @@ import { Spinner, ErrorNote } from '@/components/ui'
 import { formatDate, relativeTime } from '@/utils/format'
 import { useAuth } from '@/auth/AuthContext'
 import { useWorkspace } from '@/auth/WorkspaceContext'
+import { QRCodeSVG } from 'qrcode.react'
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -41,6 +42,7 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <PasswordSection />
+      <TotpSection />
       <ApiKeysSection />
       {canScan && <AuthProfilesSection />}
       {canScan && <WordlistsSection />}
@@ -50,6 +52,75 @@ export function SettingsPage() {
       {isAdmin && <AdminPolicySection />}
     </div>
   )
+}
+
+function TotpSection() {
+  const qc = useQueryClient()
+  const [code, setCode] = useState('')
+  const [password, setPassword] = useState('')
+  const [enrollment, setEnrollment] = useState<{
+    secret: string
+    otpauth_uri: string
+    recovery_codes: string[]
+  } | null>(null)
+  const status = useQuery({
+    queryKey: ['totp-status'],
+    queryFn: () => request<{ enabled: boolean; recovery_codes_remaining: number }>('/auth/totp/status'),
+  })
+  const enroll = useMutation({
+    mutationFn: () => request<typeof enrollment>('/auth/totp/enroll', { method: 'POST', body: {} }),
+    onSuccess: (data) => setEnrollment(data),
+  })
+  const confirm = useMutation({
+    mutationFn: () => request('/auth/totp/confirm', { method: 'POST', body: { code } }),
+    onSuccess: () => {
+      setEnrollment(null)
+      setCode('')
+      qc.invalidateQueries({ queryKey: ['totp-status'] })
+    },
+  })
+  const disable = useMutation({
+    mutationFn: () => request('/auth/totp/disable', { method: 'POST', body: { current_password: password, code } }),
+    onSuccess: () => {
+      setPassword('')
+      setCode('')
+      qc.invalidateQueries({ queryKey: ['totp-status'] })
+    },
+  })
+
+  return <section className="card space-y-3 p-5">
+    <div>
+      <h3 className="font-semibold text-slate-800">Two-factor authentication</h3>
+      <p className="mt-1 text-sm text-slate-500">Protect password sign-in with an authenticator app and one-time recovery codes.</p>
+    </div>
+    {status.isLoading ? <Spinner label="Loading MFA status…" /> : status.error ? <ErrorNote message="Could not load MFA status" /> : status.data?.enabled ? <>
+      <p className="text-sm text-emerald-700">Enabled · {status.data.recovery_codes_remaining} recovery codes remain.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <input className="input" type="password" autoComplete="current-password" placeholder="Current password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input className="input" inputMode="numeric" autoComplete="one-time-code" placeholder="Authenticator code" value={code} onChange={(e) => setCode(e.target.value)} />
+      </div>
+      <button className="btn-secondary" disabled={!password || code.length !== 6 || disable.isPending} onClick={() => disable.mutate()}>Disable two-factor authentication</button>
+      {disable.error && <ErrorNote message={disable.error instanceof Error ? disable.error.message : 'Could not disable MFA'} />}
+    </> : enrollment ? <>
+      <div className="flex flex-wrap items-start gap-4">
+        <div className="rounded bg-white p-2"><QRCodeSVG value={enrollment.otpauth_uri} size={176} /></div>
+        <div className="min-w-0 flex-1 space-y-2 text-sm">
+          <p>Scan this QR code, or enter the secret manually:</p>
+          <code className="block break-all rounded bg-slate-100 p-2">{enrollment.secret}</code>
+          <p className="font-medium">Save these recovery codes now. They are shown only during setup.</p>
+          <pre className="grid grid-cols-2 gap-x-3 rounded bg-slate-100 p-2 text-xs">{enrollment.recovery_codes.join('\n')}</pre>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <input className="input max-w-52" inputMode="numeric" autoComplete="one-time-code" placeholder="6-digit code" value={code} onChange={(e) => setCode(e.target.value)} />
+        <button className="btn-primary" disabled={code.length !== 6 || confirm.isPending} onClick={() => confirm.mutate()}>Confirm setup</button>
+      </div>
+      {confirm.error && <ErrorNote message={confirm.error instanceof Error ? confirm.error.message : 'Could not enable MFA'} />}
+    </> : <>
+      <button className="btn-primary" disabled={enroll.isPending} onClick={() => enroll.mutate()}>Set up two-factor authentication</button>
+      {enroll.error && <ErrorNote message={enroll.error instanceof Error ? enroll.error.message : 'Could not start MFA setup'} />}
+    </>}
+  </section>
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +416,7 @@ function AdminUsersSection() {
               <th className="th">Email</th>
               <th className="th">Name</th>
               <th className="th">Role</th>
+              <th className="th">2FA</th>
               <th className="th">Created</th>
               <th className="th text-right">Actions</th>
             </tr>
@@ -365,6 +437,7 @@ function AdminUsersSection() {
                     <option value="viewer">viewer</option>
                   </select>
                 </td>
+                <td className="td text-xs">{u.totp_enabled ? 'Enabled' : 'Off'}</td>
                 <td className="td text-xs text-slate-500">{formatDate(u.created_at)}</td>
                 <td className="td text-right">
                   {u.id !== me?.id && (

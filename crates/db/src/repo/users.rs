@@ -81,6 +81,158 @@ pub async fn list(pool: &SqlitePool) -> DbResult<Vec<UserRow>> {
         .map_err(Into::into)
 }
 
+pub async fn save_totp_pending(
+    pool: &SqlitePool,
+    user_id: &str,
+    encrypted_secret: &str,
+    recovery_hashes: &[String],
+) -> DbResult<()> {
+    let hashes = serde_json::to_string(recovery_hashes)
+        .map_err(|e| DbError::Invalid(format!("invalid recovery hash list: {e}")))?;
+    sqlx::query(
+        "INSERT INTO user_totp (user_id, secret_ciphertext, enabled, recovery_hashes_json, updated_at) \
+         VALUES (?1, ?2, 0, ?3, ?4) ON CONFLICT(user_id) DO UPDATE SET \
+         secret_ciphertext = excluded.secret_ciphertext, enabled = 0, recovery_hashes_json = excluded.recovery_hashes_json, updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(encrypted_secret)
+    .bind(hashes)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn totp_config(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> DbResult<Option<(String, bool, String)>> {
+    let row = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT secret_ciphertext, enabled, recovery_hashes_json FROM user_totp WHERE user_id = ?1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(secret, enabled, hashes)| (secret, enabled != 0, hashes)))
+}
+
+pub async fn enable_totp(pool: &SqlitePool, user_id: &str) -> DbResult<()> {
+    let result =
+        sqlx::query("UPDATE user_totp SET enabled = 1, updated_at = ?1 WHERE user_id = ?2")
+            .bind(now())
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(DbError::NotFound("pending TOTP enrollment".into()));
+    }
+    Ok(())
+}
+
+pub async fn disable_totp(pool: &SqlitePool, user_id: &str) -> DbResult<()> {
+    sqlx::query("DELETE FROM user_totp WHERE user_id = ?1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn create_totp_challenge(
+    pool: &SqlitePool,
+    token_hash: &str,
+    user_id: &str,
+    expires_at: &str,
+) -> DbResult<()> {
+    sqlx::query("DELETE FROM auth_totp_challenges WHERE expires_at <= ?1")
+        .bind(now())
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO auth_totp_challenges (token_hash, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)")
+        .bind(token_hash)
+        .bind(user_id)
+        .bind(expires_at)
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn find_totp_challenge(pool: &SqlitePool, token_hash: &str) -> DbResult<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT user_id FROM auth_totp_challenges WHERE token_hash = ?1 AND expires_at > ?2",
+    )
+    .bind(token_hash)
+    .bind(now())
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
+}
+
+pub async fn attempt_totp_challenge(pool: &SqlitePool, token_hash: &str) -> DbResult<bool> {
+    let result = sqlx::query(
+        "UPDATE auth_totp_challenges SET attempts = attempts + 1 \
+         WHERE token_hash = ?1 AND expires_at > ?2 AND attempts < 5",
+    )
+    .bind(token_hash)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn consume_totp_challenge(
+    pool: &SqlitePool,
+    token_hash: &str,
+    user_id: &str,
+) -> DbResult<bool> {
+    let result = sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash = ?1 AND user_id = ?2 AND expires_at > ?3")
+        .bind(token_hash)
+        .bind(user_id)
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn consume_totp_recovery_code(
+    pool: &SqlitePool,
+    user_id: &str,
+    code_hash: &str,
+) -> DbResult<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query_as::<_, (i64, String)>(
+        "SELECT enabled, recovery_hashes_json FROM user_totp WHERE user_id = ?1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((enabled, json)) = row else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    if enabled == 0 {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    let mut hashes: Vec<String> = serde_json::from_str(&json)
+        .map_err(|e| DbError::Invalid(format!("invalid recovery hash data: {e}")))?;
+    let Some(index) = hashes.iter().position(|hash| hash == code_hash) else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    hashes.remove(index);
+    sqlx::query(
+        "UPDATE user_totp SET recovery_hashes_json = ?1, updated_at = ?2 WHERE user_id = ?3",
+    )
+    .bind(serde_json::to_string(&hashes).map_err(|e| DbError::Invalid(e.to_string()))?)
+    .bind(now())
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 pub async fn count(pool: &SqlitePool) -> DbResult<i64> {
     sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
         .fetch_one(pool)

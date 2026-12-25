@@ -19,7 +19,12 @@ every `/auth/refresh` call.
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/auth/login` | `{email,password}` → `{access_token,user}` + refresh cookie. Rate limited 30/min per IP+email. |
+| POST | `/auth/login` | `{email,password}` → `{access_token,user}` + refresh cookie, or `{two_factor_required,challenge_token}` when TOTP is enabled. Rate limited 30/min per IP+email. |
+| POST | `/auth/login/totp` | `{challenge_token,code}` or `{challenge_token,recovery_code}` → session; challenge expires after five minutes and permits five attempts. |
+| GET | `/auth/totp/status` | current user's MFA state and remaining recovery-code count |
+| POST | `/auth/totp/enroll` | starts enrollment; returns secret, `otpauth_uri`, and one-time recovery codes |
+| POST | `/auth/totp/confirm` | `{code}` confirms authenticator setup |
+| POST | `/auth/totp/disable` | `{current_password,code}` disables MFA and revokes refresh sessions |
 | POST | `/auth/refresh` | cookie → rotated cookie + `{access_token,user}` |
 | POST | `/auth/logout` | revokes the presented refresh token |
 | GET | `/auth/me` | current user |

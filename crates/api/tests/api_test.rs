@@ -411,6 +411,117 @@ async fn health_and_auth_flow() {
 }
 
 #[tokio::test]
+async fn totp_enrollment_challenge_recovery_and_disable_work() {
+    let s = spawn_app().await;
+    let c = client();
+    let (_, access) = login(&s).await;
+    let enroll: serde_json::Value = c
+        .post(format!("{}/auth/totp/enroll", s.base))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let secret = enroll["secret"].as_str().unwrap();
+    assert!(enroll["otpauth_uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("otpauth://totp/"));
+    let recovery_code = enroll["recovery_codes"][0].as_str().unwrap().to_string();
+    let code = secuscan_api::totp::current_code(secret).unwrap();
+    let response = c
+        .post(format!("{}/auth/totp/confirm", s.base))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let password_login = || {
+        c.post(format!("{}/auth/login", s.base))
+            .json(&serde_json::json!({
+                "email": s.state.config.admin_email,
+                "password": "admin-password-123",
+            }))
+    };
+    let limited: serde_json::Value = password_login().send().await.unwrap().json().await.unwrap();
+    for _ in 0..5 {
+        let response = c
+            .post(format!("{}/auth/login/totp", s.base))
+            .json(&serde_json::json!({
+                "challenge_token": limited["challenge_token"],
+                "code": "invalid",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+    }
+    let response = c
+        .post(format!("{}/auth/login/totp", s.base))
+        .json(&serde_json::json!({
+            "challenge_token": limited["challenge_token"],
+            "code": "invalid",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+
+    let response = password_login().send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let challenge: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(challenge["two_factor_required"], true);
+    assert!(challenge.get("access_token").is_none());
+    let challenge_token = challenge["challenge_token"].as_str().unwrap();
+    let response = c
+        .post(format!("{}/auth/login/totp", s.base))
+        .json(&serde_json::json!({
+            "challenge_token": challenge_token,
+            "code": secuscan_api::totp::current_code(secret).unwrap(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let second_factor_login: serde_json::Value = response.json().await.unwrap();
+    assert!(second_factor_login["access_token"].as_str().is_some());
+
+    let recovery_challenge: serde_json::Value =
+        password_login().send().await.unwrap().json().await.unwrap();
+    let response = c
+        .post(format!("{}/auth/login/totp", s.base))
+        .json(&serde_json::json!({
+            "challenge_token": recovery_challenge["challenge_token"],
+            "recovery_code": recovery_code,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let recovery_login: serde_json::Value = response.json().await.unwrap();
+    let recovered_access = recovery_login["access_token"].as_str().unwrap();
+
+    let response = c
+        .post(format!("{}/auth/totp/disable", s.base))
+        .bearer_auth(recovered_access)
+        .json(&serde_json::json!({
+            "current_password": "admin-password-123",
+            "code": secuscan_api::totp::current_code(secret).unwrap(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    let response = password_login().send().await.unwrap();
+    let normal_login: serde_json::Value = response.json().await.unwrap();
+    assert!(normal_login["access_token"].as_str().is_some());
+}
+
+#[tokio::test]
 async fn full_task_lifecycle_with_findings_and_reports() {
     let s = spawn_app().await;
 

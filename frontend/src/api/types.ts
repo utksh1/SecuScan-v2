@@ -19,6 +19,7 @@ export interface User {
   name: string
   role: Role
   created_at: string
+  totp_enabled?: boolean
 }
 
 export interface FieldOption {

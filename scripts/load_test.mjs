@@ -6,6 +6,7 @@
  *          --key <api-key> --concurrency 20 --tasks 100
  */
 import { setTimeout as sleep } from "node:timers/promises";
+import { writeFile } from "node:fs/promises";
 
 const get = (k) => {
   const i = process.argv.indexOf(k);
@@ -15,9 +16,13 @@ const server = get("--server") ?? "http://127.0.0.1:8080";
 const key = get("--key") ?? process.env.SECUSCAN_API_KEY ?? "";
 const concurrency = Number(get("--concurrency") ?? 20);
 const total = Number(get("--tasks") ?? 100);
+const timeoutMs = Number(get("--timeout-ms") ?? 180_000);
+const outputPath = get("--output");
 
-if (!key) {
-  console.error("SECUSCAN_API_KEY or --key required");
+if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 1000 ||
+    !Number.isSafeInteger(total) || total < 1 || total > 10000 ||
+    !Number.isSafeInteger(timeoutMs) || timeoutMs < 1000) {
+  console.error("concurrency (1..1000), tasks (1..10000), and timeout-ms (>=1000) must be valid integers");
   process.exit(2);
 }
 
@@ -34,33 +39,46 @@ async function login() {
       password: process.env.LOAD_PASSWORD ?? "",
     }),
   });
-  return r.json().then((j) => j.access_token);
+  if (!r.ok) throw new Error(`login failed (${r.status})`);
+  const body = await r.json();
+  if (body.two_factor_required || !body.access_token) throw new Error("load test needs a non-MFA account or an API key");
+  return body.access_token;
 }
-const token = await login();
+const token = key ? null : await login();
+const headers = {
+  "content-type": "application/json",
+  ...(key ? { "x-api-key": key } : { authorization: `Bearer ${token}` }),
+};
 
 async function runOne(i) {
   const t = Date.now();
   try {
     const r = await fetch(`${server}/api/v1/tasks`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
         plugin_id: "port-scanner",
         inputs: { target: "127.0.0.1", ports: String(34000 + (i % 200)) },
         consent_granted: true,
       }),
     });
-    if (!r.ok) return;
+    if (!r.ok) {
+      failed++;
+      latencies.push(Date.now() - t);
+      return;
+    }
     const { id } = await r.json();
+    if (!id) throw new Error("task response did not include an id");
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
+      if (Date.now() >= deadline) throw new Error(`task ${id} did not reach a terminal state in ${timeoutMs}ms`);
       await sleep(500);
       const tr = await fetch(`${server}/api/v1/tasks/${id}`, {
-        headers: { authorization: `Bearer ${token}` },
+        headers,
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 15000)),
       });
-      if (!tr.ok) return;
+      if (!tr.ok) throw new Error(`task ${id} poll failed (${tr.status})`);
       const v = await tr.json();
       if (["completed", "failed", "cancelled"].includes(v.status)) {
         if (v.status === "completed") completed++;
@@ -69,7 +87,11 @@ async function runOne(i) {
         return;
       }
     }
-  } catch { /* counted as failed via timeout */ }
+  } catch (error) {
+    failed++;
+    latencies.push(Date.now() - t);
+    if (failed <= 5) console.error(`scan ${i} failed: ${error instanceof Error ? error.message : error}`);
+  }
 }
 
 const workers = Array.from({ length: concurrency }, (_, i) =>
@@ -81,10 +103,16 @@ await Promise.all(workers);
 latencies.sort((a, b) => a - b);
 const p50 = latencies[Math.floor(latencies.length * 0.5)] ?? 0;
 const p95 = latencies[Math.floor(latencies.length * 0.95)] ?? 0;
-console.log(JSON.stringify({
+const result = {
   total, completed, failed,
   concurrency,
   wall_seconds: (Date.now() - t0) / 1000,
+  completed_per_second: completed / ((Date.now() - t0) / 1000),
+  observed: completed + failed,
   latency_p50_ms: p50,
   latency_p95_ms: p95,
-}, null, 2));
+};
+const json = JSON.stringify(result, null, 2);
+console.log(json);
+if (outputPath) await writeFile(outputPath, `${json}\n`);
+if (completed + failed !== total || failed > 0) process.exitCode = 1;

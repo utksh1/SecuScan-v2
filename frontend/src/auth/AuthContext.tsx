@@ -7,7 +7,8 @@ import type { User } from '@/api/types'
 interface AuthState {
   user: User | null
   ready: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (email: string, password: string) => Promise<{ challengeToken?: string }>
+  completeTwoFactor: (challengeToken: string, code: string, recovery?: boolean) => Promise<void>
   logout: () => Promise<void>
   refreshUser: () => Promise<void>
 }
@@ -56,6 +57,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await authApi.login(email, password)
+    if (res.two_factor_required && res.challenge_token) {
+      return { challengeToken: res.challenge_token }
+    }
+    if (!res.user || !res.access_token) throw new Error('Login response was incomplete')
+    setUser(res.user)
+    return {}
+  }, [])
+
+  const completeTwoFactor = useCallback(async (challengeToken: string, code: string, recovery = false) => {
+    const res = await authApi.completeTotp(challengeToken, code, recovery)
+    if (!res.user || !res.access_token) throw new Error('Second-factor response was incomplete')
     setUser(res.user)
   }, [])
 
@@ -77,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, ready, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, ready, login, completeTwoFactor, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   )
