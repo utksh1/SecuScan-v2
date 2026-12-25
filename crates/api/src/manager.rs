@@ -1299,8 +1299,9 @@ max_per_hour = 0
             }
             assert!(
                 std::time::Instant::now() < deadline2,
-                "follow-up task blocked or failed (status={})",
-                row.status
+                "follow-up task blocked or failed (status={}, error={:?})",
+                row.status,
+                row.error
             );
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }

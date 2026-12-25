@@ -39,6 +39,12 @@ pub struct RunOpts {
     pub max_file_bytes: u64,
     /// Aggregate bytes allowed under the private task directory.
     pub max_temp_bytes: u64,
+    /// Per-user process ceiling applied to the child where supported.
+    pub max_processes: u64,
+    /// Whether the manifest grants network access to this child.
+    pub allow_network: bool,
+    /// Read-only filesystem inputs approved for a filesystem-capable plugin.
+    pub filesystem_read_paths: Vec<std::path::PathBuf>,
     /// Extra env vars to inject (used by tests; kept minimal by design).
     pub env: Vec<(String, String)>,
     /// Non-zero exit codes the tool's contract documents as non-error
@@ -56,15 +62,39 @@ impl Default for RunOpts {
         RunOpts {
             timeout: Duration::from_secs(300),
             cancel: CancellationToken::new(),
-            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-            max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
-            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
-            max_temp_bytes: DEFAULT_MAX_TEMP_BYTES,
+            max_output_bytes: configured_limit(
+                "SECUSCAN_PLUGIN_MAX_OUTPUT_BYTES",
+                DEFAULT_MAX_OUTPUT_BYTES as u64,
+            )
+            .min(usize::MAX as u64) as usize,
+            max_memory_bytes: configured_limit(
+                "SECUSCAN_PLUGIN_MAX_MEMORY_BYTES",
+                DEFAULT_MAX_MEMORY_BYTES,
+            ),
+            max_file_bytes: configured_limit(
+                "SECUSCAN_PLUGIN_MAX_FILE_BYTES",
+                DEFAULT_MAX_FILE_BYTES,
+            ),
+            max_temp_bytes: configured_limit(
+                "SECUSCAN_PLUGIN_MAX_TEMP_BYTES",
+                DEFAULT_MAX_TEMP_BYTES,
+            ),
+            max_processes: configured_limit("SECUSCAN_PLUGIN_MAX_PROCESSES", 128),
+            allow_network: false,
+            filesystem_read_paths: Vec::new(),
             env: Vec::new(),
             ok_exit_codes: Vec::new(),
             soft_timeout: None,
         }
     }
+}
+
+fn configured_limit(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
 }
 
 #[derive(Debug)]
@@ -106,11 +136,34 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
         }
     };
 
+    #[cfg(target_os = "linux")]
+    let ruleset =
+        match crate::linux_sandbox::prepare_ruleset(workdir.path(), &opts.filesystem_read_paths) {
+            Ok(ruleset) => Some(ruleset),
+            Err(error) => {
+                return CliOutcome {
+                    status: TaskStatus::Failed,
+                    exit_code: None,
+                    output: String::new(),
+                    truncated: false,
+                    error: Some(format!("Linux plugin sandbox unavailable: {error}")),
+                    timeout_fired: false,
+                }
+            }
+        };
+    #[cfg(target_os = "linux")]
+    let network_filter = (!opts.allow_network).then(crate::linux_sandbox::network_deny_filter);
+
+    #[cfg(target_os = "linux")]
+    let plugin_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    #[cfg(not(target_os = "linux"))]
+    let plugin_path = std::env::var("PATH").unwrap_or_default();
+
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(&workdir)
         .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("PATH", plugin_path)
         // Never point a scanner at the server user's real home directory.
         .env("HOME", workdir.path())
         .env(
@@ -134,6 +187,10 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
         #[cfg(target_os = "linux")]
         let memory_bytes = opts.max_memory_bytes;
         let file_bytes = opts.max_file_bytes.min(opts.max_temp_bytes);
+        #[cfg(target_os = "linux")]
+        let max_processes = opts.max_processes;
+        #[cfg(target_os = "linux")]
+        let (mut ruleset, network_filter) = (ruleset, network_filter);
         unsafe {
             cmd.as_std_mut().pre_exec(move || {
                 set_resource_limit(libc::RLIMIT_CPU, cpu_seconds)?;
@@ -143,8 +200,16 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
                 set_resource_limit(libc::RLIMIT_CORE, 0)?;
                 set_resource_limit(libc::RLIMIT_NOFILE, 128)?;
                 #[cfg(target_os = "linux")]
-                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
+                set_resource_limit(libc::RLIMIT_NPROC, max_processes)?;
+                #[cfg(target_os = "linux")]
+                {
+                    let ruleset = ruleset
+                        .take()
+                        .ok_or_else(|| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+                    crate::linux_sandbox::apply_ruleset(ruleset)?;
+                    if let Some(filter) = network_filter.as_deref() {
+                        crate::linux_sandbox::apply_network_deny_filter(filter)?;
+                    }
                 }
                 Ok(())
             });
@@ -156,6 +221,26 @@ pub async fn run_cli(argv: &[String], opts: RunOpts, sink: &EventSink) -> CliOut
 
     sink.emit(TaskEvent::Info(format!("$ {}", argv.join(" "))))
         .await;
+    sink.emit(TaskEvent::Info(format!(
+        "Plugin limits: timeout={}s memory={} bytes file={} bytes temp={} bytes processes={} output={} bytes",
+        opts.timeout.as_secs(),
+        opts.max_memory_bytes,
+        opts.max_file_bytes,
+        opts.max_temp_bytes,
+        opts.max_processes,
+        opts.max_output_bytes
+    )))
+    .await;
+    #[cfg(target_os = "linux")]
+    sink.emit(TaskEvent::Info(format!(
+        "Linux sandbox policy: filesystem scoped; network {}",
+        if opts.allow_network {
+            "granted by manifest"
+        } else {
+            "denied"
+        }
+    )))
+    .await;
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -684,6 +769,70 @@ mod tests {
             }
         }
         assert!(saw_stdout && saw_stderr);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_filesystem_sandbox_denies_unapproved_paths() {
+        let secret = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(secret.path(), "host-secret-marker").unwrap();
+        let (s, _rx) = sink();
+        let out = run_cli(
+            &argv("cat", &[secret.path().to_str().unwrap()]),
+            RunOpts::default(),
+            &s,
+        )
+        .await;
+        assert_ne!(out.status, TaskStatus::Completed);
+        assert!(!out.output.contains("host-secret-marker"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_filesystem_sandbox_allows_only_approved_input() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input.txt");
+        std::fs::write(&input, "approved-input-marker").unwrap();
+        let input = input.canonicalize().unwrap();
+        let (s, _rx) = sink();
+        let out = run_cli(
+            &argv("cat", &[input.to_str().unwrap()]),
+            RunOpts {
+                filesystem_read_paths: vec![input],
+                ..RunOpts::default()
+            },
+            &s,
+        )
+        .await;
+        assert_eq!(out.status, TaskStatus::Completed, "{:?}", out.error);
+        assert!(out.output.contains("approved-input-marker"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_network_is_denied_without_manifest_grant() {
+        let python = ["/usr/bin/python3", "/usr/local/bin/python3"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists());
+        let Some(python) = python else {
+            eprintln!("skipping socket sandbox test: Python 3 is not installed");
+            return;
+        };
+        let (s, _rx) = sink();
+        let out = run_cli(
+            &argv(
+                python,
+                &[
+                    "-c",
+                    "import socket; s=socket.socket(); s.connect(('127.0.0.1', 9))",
+                ],
+            ),
+            RunOpts::default(),
+            &s,
+        )
+        .await;
+        assert_eq!(out.status, TaskStatus::Failed);
+        assert!(out.output.contains("PermissionError"), "{}", out.output);
     }
 
     // Issue #11: a non-zero exit is a tool failure — Completed would hide
