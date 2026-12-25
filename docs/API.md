@@ -222,7 +222,7 @@ Scoping: `GET /tasks`, `GET /findings` and `GET /dashboard/summary` accept
 | GET | `/workflows/:id` | workflow + run history |
 | PATCH | `/workflows/:id` | update (creator or admin) |
 | DELETE | `/workflows/:id` | delete |
-| POST | `/workflows/:id/run` | sequential execution; a failed step stops the run |
+| POST | `/workflows/:id/run` | sequential execution; a failed step stops the run; successful runs automatically queue an executive aggregate PDF for the run's scans |
 | GET | `/workflows/:id/runs` | run history |
 | POST | `/workflows/runs/:run_id/cancel` | cancels all active tasks of the run |
 

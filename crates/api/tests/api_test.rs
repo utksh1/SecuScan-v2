@@ -1146,6 +1146,26 @@ async fn api_key_authentication_and_workflow() {
         }
     }
     assert_eq!(run_status, "completed", "workflow run status");
+    let mut workflow_report = None;
+    for _ in 0..100 {
+        let resp = auth(c.get(format!("{}/reports", s.base)))
+            .send()
+            .await
+            .unwrap();
+        let reports: serde_json::Value = resp.json().await.unwrap();
+        if let Some(report) = reports["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .filter(|report| report["format"] == "pdf")
+        {
+            workflow_report = Some(report.clone());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let workflow_report = workflow_report.expect("workflow completion should queue aggregate PDF");
+    assert_eq!(workflow_report["executive"], true);
+    assert_eq!(workflow_report["task_ids"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]

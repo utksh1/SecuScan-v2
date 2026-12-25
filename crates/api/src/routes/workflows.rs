@@ -320,6 +320,59 @@ async fn run_workflow(
     repo::workflows::finish_run(&state.db, run_id, TaskStatus::Completed, None)
         .await
         .map_err(|e| e.to_string())?;
+    if let Err(error) = queue_workflow_report(state, user, run_id).await {
+        tracing::warn!("workflow run {run_id}: could not queue aggregate report: {error}");
+    }
+    Ok(())
+}
+
+async fn queue_workflow_report(
+    state: &SharedState,
+    user: &CurrentUser,
+    run_id: &str,
+) -> Result<(), String> {
+    let tasks = repo::tasks::list(
+        &state.db,
+        &repo::tasks::TaskListFilters {
+            workflow_run_id: Some(run_id.to_string()),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let task_ids: Vec<String> = tasks.into_iter().map(|task| task.id).collect();
+    let filters = serde_json::to_string(&crate::reports_render::ReportFilters::default())
+        .map_err(|e| e.to_string())?;
+    let active = repo::reports::count_active_for_user(&state.db, &user.0.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if active >= crate::report_jobs::MAX_ACTIVE_JOBS_PER_USER {
+        return Err("user report-job admission limit is full".into());
+    }
+    let job = repo::reports::create(
+        &state.db,
+        repo::reports::NewReportJob {
+            task_id: &task_ids[0],
+            task_ids: &task_ids,
+            user_id: &user.0.id,
+            format: "pdf",
+            severity_filter: None,
+            executive: true,
+            manual_findings_json: None,
+            filters_json: Some(&filters),
+            group_by: Some("target"),
+            finding_ids_json: None,
+            webhook_url: None,
+            webhook_secret: None,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    crate::report_jobs::spawn_job(state.clone(), job);
     Ok(())
 }
 
