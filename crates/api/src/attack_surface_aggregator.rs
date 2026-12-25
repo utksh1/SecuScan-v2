@@ -120,6 +120,9 @@ async fn try_aggregate(
             .contributed_by
             .push(Value::String(plugin_id.to_string()));
         entry.last_scan_id = Some(task_id.to_string());
+        entry
+            .source_task_ids
+            .push(Value::String(task_id.to_string()));
     }
 
     // Upsert each unique asset.
@@ -130,6 +133,7 @@ async fn try_aggregate(
             "services": dedup_values(c.services),
             "risks": dedup_values(c.risks),
             "contributed_by": dedup_values(c.contributed_by),
+            "source_task_ids": dedup_values(c.source_task_ids),
             "last_scan_id": c.last_scan_id,
         });
         let metadata_str = serde_json::to_string(&metadata).unwrap_or_default();
@@ -156,6 +160,7 @@ struct AssetContribution {
     services: Vec<Value>,
     risks: Vec<Value>,
     contributed_by: Vec<Value>,
+    source_task_ids: Vec<Value>,
     last_scan_id: Option<String>,
 }
 

@@ -231,10 +231,56 @@ fn merge_json(base: &str, patch: &str) -> String {
     let patch_v: Value = serde_json::from_str(patch).unwrap_or(Value::Object(Default::default()));
     if let (Some(base_obj), Some(patch_obj)) = (base_v.as_object_mut(), patch_v.as_object()) {
         for (k, v) in patch_obj {
-            base_obj.insert(k.clone(), v.clone());
+            if matches!(
+                k.as_str(),
+                "ports"
+                    | "technologies"
+                    | "services"
+                    | "risks"
+                    | "contributed_by"
+                    | "source_task_ids"
+            ) {
+                let mut merged = base_obj
+                    .get(k)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(additions) = v.as_array() {
+                    for item in additions {
+                        if !merged.iter().any(|current| current == item) {
+                            merged.push(item.clone());
+                        }
+                    }
+                }
+                base_obj.insert(k.clone(), Value::Array(merged));
+            } else {
+                base_obj.insert(k.clone(), v.clone());
+            }
         }
     }
     serde_json::to_string(&base_v).unwrap_or_else(|_| base.to_string())
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_json;
+    use serde_json::Value;
+
+    #[test]
+    fn merge_keeps_distinct_scan_provenance_and_asset_metadata() {
+        let merged: Value = serde_json::from_str(&merge_json(
+            r#"{"source_task_ids":["t1"],"ports":[{"port":80}],"last_scan_id":"t1"}"#,
+            r#"{"source_task_ids":["t1","t2"],"ports":[{"port":80},{"port":443}],"last_scan_id":"t2"}"#,
+        ))
+        .unwrap();
+
+        assert_eq!(merged["source_task_ids"], serde_json::json!(["t1", "t2"]));
+        assert_eq!(
+            merged["ports"],
+            serde_json::json!([{"port": 80}, {"port": 443}])
+        );
+        assert_eq!(merged["last_scan_id"], "t2");
+    }
 }
 
 #[cfg(test)]
