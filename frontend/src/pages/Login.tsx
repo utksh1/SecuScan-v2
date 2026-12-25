@@ -4,14 +4,19 @@ import { ShieldCheck, AlertCircle } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 
 export function LoginPage() {
-  const { login } = useAuth()
+  const { login, completeTwoFactor } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [challengeToken, setChallengeToken] = useState<string | null>(null)
+  const [secondFactorCode, setSecondFactorCode] = useState('')
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false)
 
-  const valid = /.+@.+\..+/.test(email.trim()) && password.length >= 1
+  const valid = challengeToken
+    ? secondFactorCode.trim().length >= 6
+    : /.+@.+\..+/.test(email.trim()) && password.length >= 1
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -19,7 +24,16 @@ export function LoginPage() {
     setBusy(true)
     setError(null)
     try {
-      await login(email.trim(), password)
+      if (challengeToken) {
+        await completeTwoFactor(challengeToken, secondFactorCode.trim(), useRecoveryCode)
+      } else {
+        const result = await login(email.trim(), password)
+        if (result.challengeToken) {
+          setChallengeToken(result.challengeToken)
+          setError(null)
+          return
+        }
+      }
       navigate('/', { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed')
@@ -44,36 +58,22 @@ export function LoginPage() {
         </div>
 
         <form onSubmit={onSubmit} className="card space-y-4 p-6" noValidate>
-          <div>
-            <label htmlFor="email" className="label">
-              Email
-            </label>
-            <input
-              id="email"
-              type="email"
-              autoComplete="username"
-              className="input"
-              placeholder="admin@secuscan.local"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={!!error}
-            />
-          </div>
-          <div>
-            <label htmlFor="password" className="label">
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              autoComplete="current-password"
-              className="input"
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              aria-invalid={!!error}
-            />
-          </div>
+          {!challengeToken ? <>
+            <div>
+              <label htmlFor="email" className="label">Email</label>
+              <input id="email" type="email" autoComplete="username" className="input" placeholder="admin@secuscan.local" value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!error} />
+            </div>
+            <div>
+              <label htmlFor="password" className="label">Password</label>
+              <input id="password" type="password" autoComplete="current-password" className="input" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!error} />
+            </div>
+          </> : <div>
+            <label htmlFor="totp-code" className="label">{useRecoveryCode ? 'Recovery code' : 'Authenticator code'}</label>
+            <input id="totp-code" autoFocus inputMode={useRecoveryCode ? 'text' : 'numeric'} autoComplete="one-time-code" className="input" value={secondFactorCode} onChange={(e) => setSecondFactorCode(e.target.value)} aria-invalid={!!error} />
+            <button type="button" className="mt-2 text-xs text-blue-600" onClick={() => { setUseRecoveryCode((value) => !value); setSecondFactorCode('') }}>
+              Use a {useRecoveryCode ? 'TOTP code' : 'recovery code'} instead
+            </button>
+          </div>}
 
           {error && (
             <div
@@ -86,7 +86,7 @@ export function LoginPage() {
           )}
 
           <button type="submit" className="btn-primary w-full" disabled={!valid || busy}>
-            {busy ? 'Signing in…' : 'Sign in'}
+            {busy ? 'Signing in…' : challengeToken ? 'Verify and sign in' : 'Sign in'}
           </button>
 
           <p className="text-center text-xs text-slate-400">

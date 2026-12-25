@@ -74,8 +74,18 @@ async fn list_users(
 ) -> ApiResult<Json<Value>> {
     admin.require_admin()?;
     let users = repo::users::list(&state.db).await?;
+    let mut items = Vec::with_capacity(users.len());
+    for user in &users {
+        let enabled = repo::users::totp_config(&state.db, &user.id)
+            .await?
+            .map(|(_, enabled, _)| enabled)
+            .unwrap_or(false);
+        let mut value = user_json(user);
+        value["totp_enabled"] = json!(enabled);
+        items.push(value);
+    }
     Ok(Json(json!({
-        "items": users.iter().map(user_json).collect::<Vec<_>>(),
+        "items": items,
     })))
 }
 

@@ -106,7 +106,7 @@
           "Auth"
         ],
         "summary": "Login",
-        "description": "Exchange email + password for a JWT access token.",
+        "description": "Exchange email + password for a JWT access token, or receive a short-lived TOTP challenge when MFA is enabled.",
         "security": [],
         "responses": {
           "200": {
@@ -170,6 +170,51 @@
             }
           }
         }
+      }
+    },
+    "/auth/login/totp": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Complete second-factor login",
+        "description": "Complete a five-minute challenge with one authenticator or one-time recovery code. Challenges allow at most five attempts.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["challenge_token"],
+                "properties": {
+                  "challenge_token": {"type": "string"},
+                  "code": {"type": "string"},
+                  "recovery_code": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {"200": {"description": "Authenticated session"}, "401": {"description": "Invalid or expired challenge"}, "429": {"description": "Challenge attempt limit reached"}}
+      }
+    },
+    "/auth/totp/status": {
+      "get": {"tags": ["Auth"], "summary": "Get own TOTP status", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "MFA status and remaining recovery-code count"}}}
+    },
+    "/auth/totp/enroll": {
+      "post": {"tags": ["Auth"], "summary": "Start TOTP enrollment", "security": [{"BearerAuth": []}], "responses": {"200": {"description": "Authenticator URI, manual secret, and one-time recovery codes"}}}
+    },
+    "/auth/totp/confirm": {
+      "post": {
+        "tags": ["Auth"], "summary": "Confirm TOTP enrollment", "security": [{"BearerAuth": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}}},
+        "responses": {"200": {"description": "MFA enabled"}}
+      }
+    },
+    "/auth/totp/disable": {
+      "post": {
+        "tags": ["Auth"], "summary": "Disable TOTP", "security": [{"BearerAuth": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["current_password", "code"], "properties": {"current_password": {"type": "string"}, "code": {"type": "string"}}}}}},
+        "responses": {"204": {"description": "MFA disabled and refresh sessions revoked"}}
       }
     },
     "/auth/register": {
