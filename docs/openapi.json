@@ -1573,6 +1573,49 @@
         ]
       }
     },
+    "/findings/:id/audit": {
+      "get": {
+        "tags": ["Findings"],
+        "summary": "Get finding change audit",
+        "description": "List immutable actor-attributed triage changes with previous and new values.",
+        "security": [
+          {"BearerAuth": []},
+          {"ApiKeyAuth": []}
+        ],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "finding_id": {"type": "string"},
+                          "actor_id": {"type": "string"},
+                          "action": {"type": "string"},
+                          "old_value": {"type": "object"},
+                          "new_value": {"type": "object"},
+                          "reason": {"type": "string", "nullable": true},
+                          "changed_at": {"type": "string"}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/findings/:id/triage": {
       "patch": {
         "tags": [

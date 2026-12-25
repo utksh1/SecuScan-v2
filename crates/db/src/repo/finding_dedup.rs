@@ -123,12 +123,41 @@ pub async fn propagate_status_to_group(
     db: &SqlitePool,
     group_id: &str,
     new_status: &str,
+    actor_id: &str,
+    reason: Option<&str>,
 ) -> DbResult<u64> {
+    let mut tx = db.begin().await?;
+    let old_rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, analyst_status FROM findings WHERE group_id = ?1",
+    )
+    .bind(group_id)
+    .fetch_all(&mut *tx)
+    .await?;
     let result = sqlx::query("UPDATE findings SET analyst_status = ? WHERE group_id = ?")
         .bind(new_status)
         .bind(group_id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    for (id, old_status) in old_rows {
+        if old_status != new_status {
+            let old_value = serde_json::json!({"analyst_status": old_status});
+            let new_value = serde_json::json!({"analyst_status": new_status});
+            sqlx::query(
+                "INSERT INTO finding_change_audit (id, finding_id, actor_id, action, old_value_json, new_value_json, reason, changed_at) \
+                 VALUES (?1, ?2, ?3, 'triage.group_propagated', ?4, ?5, ?6, ?7)",
+            )
+            .bind(new_id())
+            .bind(id)
+            .bind(actor_id)
+            .bind(old_value.to_string())
+            .bind(new_value.to_string())
+            .bind(reason)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
     Ok(result.rows_affected())
 }
 

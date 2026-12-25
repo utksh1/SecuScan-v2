@@ -169,6 +169,7 @@ be absolute `http(s)://` URLs.
 | GET | `/findings` | `?task_id=&severity=`(repeatable)`&kind=&analyst_status=&category=&search=&limit=&offset=` — sorted critical→info |
 | GET | `/findings/:id` | single finding |
 | GET | `/findings/:id/evidence` | typed, redacted request/response, screenshot, or command evidence with content hashes |
+| GET | `/findings/:id/audit` | immutable actor-attributed triage changes, including old/new values and reason |
 | PATCH | `/findings/:id/triage` | `{analyst_status}` ∈ new/confirmed/needs_review/false_positive/accepted_risk/fixed (scanner+) |
 
 HTTP scanners persist request/response metadata as `http_pair` evidence when

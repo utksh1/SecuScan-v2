@@ -20,6 +20,7 @@ pub fn router() -> axum::Router<SharedState> {
         .route("/findings/bulk", axum::routing::patch(bulk_triage))
         .route("/findings/:id", axum::routing::get(get_one))
         .route("/findings/:id/evidence", axum::routing::get(get_evidence))
+        .route("/findings/:id/audit", axum::routing::get(get_change_audit))
         .route("/findings/:id/triage", axum::routing::patch(triage))
 }
 
@@ -217,6 +218,27 @@ async fn get_evidence(
     })))
 }
 
+async fn get_change_audit(
+    State(state): State<SharedState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let _ = load_finding_for_user(&state, &user, &id).await?;
+    let rows = repo::findings::list_change_audit(&state.db, &id).await?;
+    Ok(Json(json!({
+        "items": rows.into_iter().map(|row| json!({
+            "id": row.id,
+            "finding_id": row.finding_id,
+            "actor_id": row.actor_id,
+            "action": row.action,
+            "old_value": serde_json::from_str::<Value>(&row.old_value_json).unwrap_or(Value::Null),
+            "new_value": serde_json::from_str::<Value>(&row.new_value_json).unwrap_or(Value::Null),
+            "reason": row.reason,
+            "changed_at": row.changed_at,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
 /// Resolve the FP-memory row (if any) matching a finding's
 /// (workspace, plugin, title, target-fingerprint) tuple.
 async fn fp_memory_for_finding(
@@ -360,26 +382,7 @@ async fn triage(
     let fingerprint =
         repo::finding_dedup::target_fingerprint(finding.url.as_deref(), task.target.as_deref());
 
-    // 1) Propagate the new status to every duplicate in the same dedup
-    // group, so re-scan copies inherit the analyst's decision.
-    if let Some(group_id) = finding.group_id.as_deref().filter(|g| !g.is_empty()) {
-        if let Some(st) = status {
-            match repo::finding_dedup::propagate_status_to_group(&state.db, group_id, st.label())
-                .await
-            {
-                Ok(n) if n > 1 => {
-                    tracing::info!(
-                        "triage: propagated `{}` to {n} findings in group {group_id}",
-                        st.label()
-                    )
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("triage: group propagation failed: {e}"),
-            }
-        }
-    }
-
-    // 2) Maintain FP memory: marking false_positive remembers the tuple
+    // 1) Maintain FP memory: marking false_positive remembers the tuple
     // (future scans auto-suppress it); any other status forgets it so the
     // finding reports fresh on the next scan.
     let mut remembered: Option<FpMemoryRow> = None;
@@ -422,6 +425,28 @@ async fn triage(
         &user.0.id,
     )
     .await?;
+    // 2) Propagate the status after recording this finding's old/new values,
+    // so the immutable audit row reflects the analyst's actual transition.
+    if let Some(group_id) = finding.group_id.as_deref().filter(|g| !g.is_empty()) {
+        if let Some(st) = status {
+            match repo::finding_dedup::propagate_status_to_group(
+                &state.db,
+                group_id,
+                st.label(),
+                &user.0.id,
+                req.reason.as_deref(),
+            )
+            .await
+            {
+                Ok(n) if n > 1 => tracing::info!(
+                    "triage: propagated `{}` to {n} findings in group {group_id}",
+                    st.label()
+                ),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("triage: group propagation failed: {e}"),
+            }
+        }
+    }
     let mut body = finding_to_json(&updated);
     if let Some(fp) = &remembered {
         body["fp_memory"] = fp_memory_to_json(&state, fp).await;
@@ -541,7 +566,14 @@ async fn bulk_triage(
         }
     }
     for g in &groups {
-        let _ = repo::finding_dedup::propagate_status_to_group(&state.db, g, status.label()).await;
+        let _ = repo::finding_dedup::propagate_status_to_group(
+            &state.db,
+            g,
+            status.label(),
+            &user.0.id,
+            req.reason.as_deref(),
+        )
+        .await;
     }
 
     Ok(Json(json!({ "updated": updated })))
