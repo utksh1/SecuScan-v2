@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -173,12 +174,12 @@ test("db_backup_restore.mjs --demo passes integrity, FK, and row-count parity", 
     "fp_memory",
   ]) {
     assert.ok(
-      report.row_counts.source[tbl] > 0,
+      report.row_counts.backup_snapshot[tbl] > 0,
       `expected positive source count for ${tbl}`,
     );
     assert.equal(
       report.row_counts.restored[tbl],
-      report.row_counts.source[tbl],
+      report.row_counts.backup_snapshot[tbl],
       `expected parity for ${tbl}`,
     );
   }
@@ -209,16 +210,51 @@ test("db_backup_restore.mjs verifies populated disposable WAL DB under /tmp", ()
     assert.equal(report.foreign_key_violations, 0);
     assert.equal(report.row_counts.parity, true);
     assert.deepEqual(report.row_counts.mismatches, []);
-    assert.equal(report.row_counts.source.users, 2);
-    assert.equal(report.row_counts.source.api_keys, 1);
-    assert.equal(report.row_counts.source.tasks, 2);
-    assert.equal(report.row_counts.source.findings, 2);
-    assert.equal(report.row_counts.source.finding_groups, 2);
-    assert.equal(report.row_counts.source.task_events, 5);
-    assert.equal(report.row_counts.source.fp_memory, 1);
+    assert.equal(report.row_counts.backup_snapshot.users, 2);
+    assert.equal(report.row_counts.backup_snapshot.api_keys, 1);
+    assert.equal(report.row_counts.backup_snapshot.tasks, 2);
+    assert.equal(report.row_counts.backup_snapshot.findings, 2);
+    assert.equal(report.row_counts.backup_snapshot.finding_groups, 2);
+    assert.equal(report.row_counts.backup_snapshot.task_events, 5);
+    assert.equal(report.row_counts.backup_snapshot.fp_memory, 1);
     assert.ok(existsSync(backupPath));
     assert.ok(existsSync(restoredPath));
     assert.ok(statSync(backupPath).size > 0);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("db_backup_restore.mjs rejects source, backup, and restore path aliases", () => {
+  const tmpDir = mkdtempSync("/tmp/secuscan-db-scaling-collisions-");
+  try {
+    const sourceDb = path.join(tmpDir, "source.db");
+    const backupDb = path.join(tmpDir, "backup.db");
+    const restoredDb = path.join(tmpDir, "restored.db");
+    createPopulatedWalDb(sourceDb);
+
+    for (const args of [
+      ["--db", sourceDb, "--backup", sourceDb],
+      ["--db", sourceDb, "--backup", backupDb, "--restore", sourceDb],
+      ["--db", sourceDb, "--backup", backupDb, "--restore", backupDb],
+    ]) {
+      const res = runNode(BACKUP_SCRIPT, args);
+      assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /must use distinct files/);
+    }
+
+    const hardLink = path.join(tmpDir, "source-hardlink.db");
+    linkSync(sourceDb, hardLink);
+    const hardLinkRes = runNode(BACKUP_SCRIPT, [
+      "--db", sourceDb,
+      "--backup", hardLink,
+      "--restore", restoredDb,
+    ]);
+    assert.notEqual(hardLinkRes.status, 0);
+    assert.match(hardLinkRes.stderr, /must use distinct files/);
+
+    const safeBackup = runNode(BACKUP_SCRIPT, ["--db", sourceDb]);
+    assert.equal(safeBackup.status, 0, safeBackup.stderr);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -449,8 +485,8 @@ PRAGMA wal_checkpoint(TRUNCATE);
     assert.equal(bakReport.foreign_key_violations, 0);
     assert.equal(bakReport.row_counts.parity, true);
     assert.deepEqual(bakReport.row_counts.mismatches, []);
-    assert.ok(bakReport.row_counts.source.task_events >= 5000);
-    assert.equal(bakReport.row_counts.source.task_events, expectedEvents);
+    assert.ok(bakReport.row_counts.backup_snapshot.task_events >= 5000);
+    assert.equal(bakReport.row_counts.backup_snapshot.task_events, expectedEvents);
     assert.equal(bakReport.row_counts.restored.task_events, expectedEvents);
     assert.ok(existsSync(backupPath));
     assert.ok(statSync(backupPath).size > 2 * 1024 * 1024);

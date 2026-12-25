@@ -135,7 +135,7 @@ Because SQLite runs in WAL mode, uncommitted/uncheckpointed transactions live in
 
 ### Online Backup & Verification Command
 
-Use `scripts/db_backup_restore.mjs` (uses `sqlite3` `VACUUM INTO` / `.backup`, with a `python3` stdlib `sqlite3.Connection.backup` fallback):
+Use `scripts/db_backup_restore.mjs` (uses `sqlite3` `VACUUM INTO` / `.backup`, with a `python3` stdlib `sqlite3.Connection.backup` fallback). Source, backup, and restore paths must name distinct files; the verifier rejects identical paths, symlink aliases, and existing hard-link aliases before it removes any output file. Row-count parity is checked against the immutable backup snapshot, so concurrent live writes after the snapshot do not invalidate a sound backup:
 
 ```bash
 # Backup a live database and verify integrity + FKs + row-count parity on a restored copy:

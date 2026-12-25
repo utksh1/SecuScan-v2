@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -244,6 +245,51 @@ src.close()
   return "python3:sqlite3.Connection.backup";
 }
 
+function pathsAlias(a, b) {
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  if (resolvedA === resolvedB) return true;
+
+  const canonical = (p) => {
+    if (existsSync(p)) return realpathSync(p);
+    const parent = path.dirname(p);
+    try {
+      return path.join(realpathSync(parent), path.basename(p));
+    } catch {
+      return p;
+    }
+  };
+  if (canonical(resolvedA) === canonical(resolvedB)) return true;
+
+  // Distinct hard-link paths still refer to the same database file. Detect
+  // them before the backup routine unlinks its destination.
+  if (existsSync(resolvedA) && existsSync(resolvedB)) {
+    const aStat = statSync(resolvedA);
+    const bStat = statSync(resolvedB);
+    if (aStat.isFile() && bStat.isFile()) {
+      return aStat.ino !== 0 && aStat.dev === bStat.dev && aStat.ino === bStat.ino;
+    }
+  }
+  return false;
+}
+
+function validateDistinctDbPaths(sourceDb, backupPath, restoredDb) {
+  const paths = [
+    ["source database", sourceDb],
+    ["backup output", backupPath],
+    ["restore output", restoredDb],
+  ];
+  for (let i = 0; i < paths.length; i++) {
+    for (let j = i + 1; j < paths.length; j++) {
+      const [nameA, pathA] = paths[i];
+      const [nameB, pathB] = paths[j];
+      if (pathsAlias(pathA, pathB)) {
+        throw new Error(`${nameA} and ${nameB} must use distinct files`);
+      }
+    }
+  }
+}
+
 function seedDemoDatabase(backend, dbPath) {
   const migrationFiles = readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith(".sql"))
@@ -346,6 +392,8 @@ function main() {
       ? path.resolve(opts.restore)
       : path.join(tempDir, "restored.db");
 
+    validateDistinctDbPaths(sourceDb, backupPath, restoredDb);
+
     const backupMethod = performOnlineBackup(backend, sourceDb, backupPath);
 
     // Simulate restore into a clean target file and enable foreign_keys check.
@@ -364,7 +412,9 @@ function main() {
       "PRAGMA foreign_key_check;",
     );
 
-    const existing = getExistingTables(backend, sourceDb);
+    // Verify against the immutable backup snapshot. Counting the live source
+    // after backup races with ordinary writes and can reject a valid backup.
+    const existing = getExistingTables(backend, backupPath);
     for (const reqTable of REQUIRED_TABLES) {
       if (!existing.has(reqTable)) {
         throw new Error(`required table missing in source DB: ${reqTable}`);
@@ -374,11 +424,11 @@ function main() {
       ...REQUIRED_TABLES,
       ...OPTIONAL_TABLES.filter((t) => existing.has(t)),
     ];
-    const sourceCounts = getRowCounts(backend, sourceDb, tablesToCheck);
+    const snapshotCounts = getRowCounts(backend, backupPath, tablesToCheck);
     const restoredCounts = getRowCounts(backend, restoredDb, tablesToCheck);
 
     const mismatches = tablesToCheck.filter(
-      (t) => sourceCounts[t] !== restoredCounts[t],
+      (t) => snapshotCounts[t] !== restoredCounts[t],
     );
     const parity = mismatches.length === 0;
     const ok =
@@ -396,7 +446,7 @@ function main() {
       foreign_key_violations: fkRows.length,
       row_counts: {
         tables: tablesToCheck,
-        source: sourceCounts,
+        backup_snapshot: snapshotCounts,
         restored: restoredCounts,
         mismatches,
         parity,

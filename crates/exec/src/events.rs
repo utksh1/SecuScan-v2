@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
 /// One live event during task execution.
@@ -117,6 +117,10 @@ pub type EnqueueHook = Arc<dyn Fn() + Send + Sync>;
 pub struct EventSink {
     task_id: Uuid,
     tx: mpsc::Sender<EventEnvelope>,
+    /// Sequence allocation and channel insertion are one per-task critical
+    /// section so concurrent stdout/stderr emitters cannot enqueue seq N+1
+    /// before seq N.
+    enqueue_lock: Arc<Mutex<()>>,
     seq: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
     dropped_critical: Arc<AtomicU64>,
@@ -131,6 +135,7 @@ impl EventSink {
         EventSink {
             task_id,
             tx,
+            enqueue_lock: Arc::new(Mutex::new(())),
             seq: Arc::new(AtomicU64::new(0)),
             dropped: Arc::new(AtomicU64::new(0)),
             dropped_critical: Arc::new(AtomicU64::new(0)),
@@ -176,6 +181,7 @@ impl EventSink {
     }
 
     pub async fn emit(&self, event: TaskEvent) {
+        let _enqueue_guard = self.enqueue_lock.lock().await;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let critical = event.is_critical();
         let event_type = event_type_name(&event);
@@ -262,6 +268,26 @@ mod tests {
         assert_eq!(env2.seq, 2);
         assert!(matches!(env1.event, TaskEvent::Info(ref m) if m == "hello"));
         assert!(!env1.ts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_emitters_enqueue_in_sequence_order() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let sink = EventSink::new(Uuid::new_v4(), tx);
+        let mut emitters = Vec::new();
+        for i in 0..32 {
+            let sink = sink.clone();
+            emitters.push(tokio::spawn(async move {
+                sink.emit(TaskEvent::Info(format!("event-{i}"))).await;
+            }));
+        }
+        for emitter in emitters {
+            emitter.await.unwrap();
+        }
+
+        for expected_seq in 1..=32 {
+            assert_eq!(rx.recv().await.unwrap().seq, expected_seq);
+        }
     }
 
     #[tokio::test]

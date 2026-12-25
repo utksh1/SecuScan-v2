@@ -246,6 +246,18 @@ async fn stream(
                 frame = st.live.recv() => {
                     match frame {
                         Ok(f) => {
+                            if require_resource(
+                                &st.state,
+                                &st.user,
+                                st.workspace_id.as_deref(),
+                                &st.owner_user_id,
+                                WorkspacePermission::Read,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                return None;
+                            }
                             if let Some(ev) = handle_live_frame(&mut st, f) {
                                 return Some((Ok(ev), st));
                             }
@@ -283,7 +295,18 @@ async fn stream(
         // 3) live events
         match st.live.recv().await {
             Ok(f) => {
-                if let Some(ev) = handle_live_frame(&mut st, f) {
+                if require_resource(
+                    &st.state,
+                    &st.user,
+                    st.workspace_id.as_deref(),
+                    &st.owner_user_id,
+                    WorkspacePermission::Read,
+                )
+                .await
+                .is_err()
+                {
+                    None
+                } else if let Some(ev) = handle_live_frame(&mut st, f) {
                     Some((Ok(ev), st))
                 } else {
                     Some((Ok(Event::default().comment("skip")), st))
