@@ -43,6 +43,9 @@ md-5 = "0.10"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.7"
+
 [dev-dependencies]
 axum = { workspace = true }
 rcgen = "0.13"

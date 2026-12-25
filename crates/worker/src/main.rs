@@ -982,8 +982,6 @@ max_per_hour = 0
     async fn worker_run_task_discards_results_on_claim_loss() {
         let dir = tempfile::tempdir().unwrap();
         let plugins_dir = tempfile::tempdir().unwrap();
-        let started_flag = dir.path().join("started");
-        let proceed_flag = dir.path().join("proceed");
         std::fs::write(
             plugins_dir.path().join("worker-claim.toml"),
             r#"
@@ -999,17 +997,11 @@ type = "cli"
 binary = "sh"
 timeout_seconds = 15
 output_format = "text"
-argv = ["sh", "-c", "touch \"$1/started\"; i=0; while [ ! -f \"$1/proceed\" ] && [ $i -lt 250 ]; do sleep 0.02; i=$((i+1)); done; echo 'ISSUE ONE'", "sh", "{flag_dir}"]
+argv = ["sh", "-c", "echo WORKER_STARTED; sleep 3; echo 'ISSUE ONE'"]
 
 [[fields]]
 id = "target"
 label = "Target"
-type = "string"
-required = true
-
-[[fields]]
-id = "flag_dir"
-label = "Flag Dir"
 type = "string"
 required = true
 
@@ -1045,7 +1037,6 @@ max_per_hour = 0
 
         let inputs = serde_json::json!({
             "target": "127.0.0.1",
-            "flag_dir": dir.path().to_string_lossy(),
         })
         .to_string();
         let task = repo::tasks::create(
@@ -1079,7 +1070,16 @@ max_per_hour = 0
         });
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !started_flag.exists() {
+        loop {
+            let events = repo::misc::list_events(&pool, &task.id, 0, 50)
+                .await
+                .unwrap();
+            if events
+                .iter()
+                .any(|event| event.payload_json.contains("WORKER_STARTED"))
+            {
+                break;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
                 "worker did not start plugin execution in time"
@@ -1093,7 +1093,6 @@ max_per_hour = 0
             .execute(&pool)
             .await
             .unwrap();
-        std::fs::write(&proceed_flag, b"go").unwrap();
 
         handle.await.unwrap();
 

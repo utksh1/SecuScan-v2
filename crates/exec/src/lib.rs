@@ -10,6 +10,8 @@
 
 pub mod events;
 pub mod limiter;
+#[cfg(target_os = "linux")]
+mod linux_sandbox;
 pub mod native;
 pub mod runner;
 
@@ -71,7 +73,7 @@ pub async fn execute_task(
     max_scan_time_secs: Option<u64>,
 ) -> TaskOutcome {
     let started = std::time::Instant::now();
-    let hard_timeout = std::time::Duration::from_secs(match &manifest.engine {
+    let manifest_timeout = std::time::Duration::from_secs(match &manifest.engine {
         secuscan_core::manifest::EngineSpec::Cli {
             timeout_seconds, ..
         } => *timeout_seconds,
@@ -79,6 +81,20 @@ pub async fn execute_task(
             timeout_seconds, ..
         } => *timeout_seconds,
     });
+    let hard_timeout = if matches!(
+        &manifest.engine,
+        secuscan_core::manifest::EngineSpec::Cli { .. }
+    ) {
+        let operator_max_timeout = std::env::var("SECUSCAN_PLUGIN_MAX_TIMEOUT_SECS")
+            .ok()
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .map(std::time::Duration::from_secs)
+            .unwrap_or(std::time::Duration::from_secs(300));
+        manifest_timeout.min(operator_max_timeout)
+    } else {
+        manifest_timeout
+    };
     let timeout = hard_timeout;
     // Soft cap (max_scan_time) = min(user cap, hard timeout); the runner
     // maps its expiry to Completed-with-partials.
@@ -93,15 +109,23 @@ pub async fn execute_task(
     // endpoints are always refused; strict mode (env) additionally blocks
     // private resolutions for hostname targets.
     if let Some(target) = inputs.get("target").and_then(|v| v.as_str()) {
-        match native::net_guard::check_target_scope(target).await {
-            Ok(scope) if !scope.pinned.is_empty() => {
-                // Resolved IPs recorded for diagnostics; per-client pinning
-                // happens in the web scanners' client builders.
-            }
-            Ok(_) => {}
-            Err(e) => {
-                sink.emit(TaskEvent::Error(e.clone())).await;
-                return failure(sink, e, started).await;
+        let local_filesystem_target = manifest
+            .safety
+            .capabilities
+            .iter()
+            .any(|capability| capability == "filesystem")
+            && std::path::Path::new(target).is_absolute();
+        if !local_filesystem_target {
+            match native::net_guard::check_target_scope(target).await {
+                Ok(scope) if !scope.pinned.is_empty() => {
+                    // Resolved IPs recorded for diagnostics; per-client pinning
+                    // happens in the web scanners' client builders.
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    sink.emit(TaskEvent::Error(e.clone())).await;
+                    return failure(sink, e, started).await;
+                }
             }
         }
     }
@@ -114,11 +138,23 @@ pub async fn execute_task(
                     return failure(sink, format!("failed to render command: {e}"), started).await;
                 }
             };
+            let filesystem_read_paths = match filesystem_read_paths(manifest, inputs) {
+                Ok(paths) => paths,
+                Err(error) => return failure(sink, error, started).await,
+            };
+            let allow_network = manifest.safety.capabilities.iter().any(|capability| {
+                matches!(
+                    capability.as_str(),
+                    "network" | "network.connect" | "http.request"
+                )
+            });
             let cli = run_cli(
                 &argv,
                 runner::RunOpts {
                     timeout,
                     cancel: cancel.clone(),
+                    allow_network,
+                    filesystem_read_paths,
                     // Issue #11 — the plugin contract documents which
                     // non-zero codes mean "not an error" (e.g. testssl.sh
                     // exits 1/2 when vulnerabilities are found). Everything
@@ -275,6 +311,57 @@ async fn failure(sink: &EventSink, message: String, started: std::time::Instant)
         duration_ms: started.elapsed().as_millis(),
         tool_exit_nonzero: false,
     }
+}
+
+fn filesystem_read_paths(
+    manifest: &PluginManifest,
+    inputs: &BTreeMap<String, serde_json::Value>,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    if !manifest
+        .safety
+        .capabilities
+        .iter()
+        .any(|capability| capability == "filesystem")
+    {
+        return Ok(Vec::new());
+    }
+
+    let configured_roots = std::env::var_os("SECUSCAN_PLUGIN_FS_ROOTS").unwrap_or_default();
+    let roots: Vec<std::path::PathBuf> = std::env::split_paths(&configured_roots)
+        .filter_map(|root| root.canonicalize().ok())
+        .filter(|root| root.is_dir())
+        .collect();
+    if roots.is_empty() {
+        return Err(
+            "filesystem plugin denied: configure SECUSCAN_PLUGIN_FS_ROOTS with approved read roots"
+                .into(),
+        );
+    }
+
+    let mut allowed = Vec::new();
+    for key in ["target", "config"] {
+        let Some(raw) = inputs.get(key).and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let path = std::path::Path::new(raw)
+            .canonicalize()
+            .map_err(|error| format!("filesystem input `{key}` cannot be resolved: {error}"))?;
+        if !roots.iter().any(|root| path.starts_with(root)) {
+            return Err(format!(
+                "filesystem plugin denied: `{key}` is outside SECUSCAN_PLUGIN_FS_ROOTS"
+            ));
+        }
+        if !allowed.contains(&path) {
+            allowed.push(path);
+        }
+    }
+    if allowed.is_empty() {
+        return Err("filesystem plugin denied: no approved input paths were supplied".into());
+    }
+    Ok(allowed)
 }
 
 /// Ensure the outcome carries the real elapsed duration.
