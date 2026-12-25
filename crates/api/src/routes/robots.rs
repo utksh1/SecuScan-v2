@@ -276,6 +276,32 @@ async fn run(
         match result {
             Ok(()) => {
                 let _ = repo::robots::finish_run(&state2.db, &run_id, "completed", None).await;
+                if let Ok(run) = repo::robots::get_run(&state2.db, &run_id).await {
+                    let state: Value =
+                        serde_json::from_str(&run.state_json).unwrap_or_else(|_| json!({}));
+                    let mut task_ids = Vec::new();
+                    for node in state
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|nodes| nodes.values())
+                    {
+                        for task_id in node["task_ids"].as_array().into_iter().flatten() {
+                            if let Some(task_id) = task_id.as_str() {
+                                if !task_ids.iter().any(|existing| existing == task_id) {
+                                    task_ids.push(task_id.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Err(error) =
+                        crate::report_jobs::queue_aggregate_pdf(&state2, &user2.0.id, &task_ids)
+                            .await
+                    {
+                        tracing::warn!(
+                            "robot run {run_id}: could not queue aggregate report: {error}"
+                        );
+                    }
+                }
             }
             Err(e) => {
                 tracing::error!("robot run {run_id} failed: {e}");

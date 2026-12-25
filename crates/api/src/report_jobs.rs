@@ -63,6 +63,46 @@ pub fn spawn_job(state: SharedState, job: ReportJobRow) {
     });
 }
 
+/// Queue an executive PDF for a successfully completed workflow or robot run.
+pub async fn queue_aggregate_pdf(
+    state: &SharedState,
+    user_id: &str,
+    task_ids: &[String],
+) -> Result<(), String> {
+    if task_ids.is_empty() {
+        return Ok(());
+    }
+    let active = repo::reports::count_active_for_user(&state.db, user_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if active >= MAX_ACTIVE_JOBS_PER_USER {
+        return Err("user report-job admission limit is full".into());
+    }
+    let filters = serde_json::to_string(&reports_render::ReportFilters::default())
+        .map_err(|e| e.to_string())?;
+    let job = repo::reports::create(
+        &state.db,
+        repo::reports::NewReportJob {
+            task_id: &task_ids[0],
+            task_ids,
+            user_id,
+            format: "pdf",
+            severity_filter: None,
+            executive: true,
+            manual_findings_json: None,
+            filters_json: Some(&filters),
+            group_by: Some("target"),
+            finding_ids_json: None,
+            webhook_url: None,
+            webhook_secret: None,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    spawn_job(state.clone(), job);
+    Ok(())
+}
+
 async fn run_job(state: &SharedState, job: ReportJobRow) {
     let job_id = job.id.clone();
     if let Err(e) = repo::reports::mark_running(&state.db, &job_id).await {
