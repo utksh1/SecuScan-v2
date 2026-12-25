@@ -7,6 +7,7 @@
 
 use secuscan_core::models::Severity;
 use secuscan_db::models::{FindingRow, TaskRow};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io::Cursor;
 
@@ -15,6 +16,76 @@ pub const FORMATS: &[&str] = &["json", "md", "csv", "html", "sarif", "pdf", "doc
 
 /// Valid minimum-severity thresholds (ordered, mirrors [`Severity`]).
 pub const SEVERITY_THRESHOLDS: &[&str] = &["low", "medium", "high", "critical"];
+
+/// Report inclusion controls persisted with an async job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReportFilters {
+    pub include_history: bool,
+    pub include_how_to_reproduce: bool,
+    pub include_false_positives: bool,
+    pub include_informational: bool,
+    pub include_unverified: bool,
+    pub include_ignored: bool,
+    pub include_accepted: bool,
+    pub include_fixed: bool,
+    pub include_tool_config: bool,
+}
+
+impl Default for ReportFilters {
+    fn default() -> Self {
+        Self {
+            include_history: false,
+            include_how_to_reproduce: true,
+            include_false_positives: false,
+            include_informational: true,
+            include_unverified: true,
+            include_ignored: false,
+            include_accepted: false,
+            include_fixed: true,
+            include_tool_config: true,
+        }
+    }
+}
+
+pub fn apply_report_filters(findings: &mut Vec<FindingRow>, filters: &ReportFilters) {
+    findings.retain(|finding| {
+        let status = finding.analyst_status.as_str();
+        if status == "false_positive"
+            && !(filters.include_false_positives || filters.include_ignored)
+        {
+            return false;
+        }
+        if status == "accepted_risk" && !(filters.include_accepted || filters.include_ignored) {
+            return false;
+        }
+        if status == "fixed" && !filters.include_fixed {
+            return false;
+        }
+        if finding.severity() == Severity::Info && !filters.include_informational {
+            return false;
+        }
+        if !filters.include_unverified && finding.verified != Some(1) {
+            return false;
+        }
+        if !filters.include_tool_config {
+            let config_text = format!(
+                "{} {} {}",
+                finding.plugin_id, finding.category, finding.title
+            )
+            .to_ascii_lowercase();
+            if config_text.contains("config") {
+                return false;
+            }
+        }
+        true
+    });
+    if !filters.include_how_to_reproduce {
+        for finding in findings {
+            finding.proof.clear();
+        }
+    }
+}
 
 /// Instance branding applied to rendered reports (Max-Parity Sprint 1.3,
 /// task 3.2 — the data + Settings UI existed since v2.6.0 but renderers
@@ -1359,6 +1430,27 @@ mod tests {
         assert_eq!(filter_min_severity(&fs, Some("critical")).len(), 1);
         // unknown threshold -> treated as no filter
         assert_eq!(filter_min_severity(&fs, Some("bogus")).len(), 3);
+    }
+
+    #[test]
+    fn aggregate_filters_apply_status_severity_verification_and_proof_controls() {
+        let mut fs = findings();
+        fs[0].analyst_status = "false_positive".into();
+        fs[0].verified = Some(1);
+        fs[1].analyst_status = "fixed".into();
+        fs[1].verified = Some(1);
+        let filters = ReportFilters {
+            include_false_positives: true,
+            include_informational: false,
+            include_unverified: false,
+            include_fixed: false,
+            include_how_to_reproduce: false,
+            ..ReportFilters::default()
+        };
+        apply_report_filters(&mut fs, &filters);
+        assert_eq!(fs.len(), 1);
+        assert_eq!(fs[0].analyst_status, "false_positive");
+        assert!(fs[0].proof.is_empty());
     }
 
     #[test]

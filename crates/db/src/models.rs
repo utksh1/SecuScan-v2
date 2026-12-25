@@ -266,6 +266,9 @@ pub struct ReportJobRow {
     pub severity_filter: Option<String>,
     pub executive: i64,
     pub manual_findings_json: String,
+    pub filters_json: String,
+    pub group_by: Option<String>,
+    pub finding_ids_json: String,
     /// `waiting` | `in_progress` | `finished` | `failed`.
     pub status: String,
     pub error: Option<String>,

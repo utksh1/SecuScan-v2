@@ -131,7 +131,7 @@ default `<data>/reports`) and served by the download endpoint.
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/tasks/:id/reports` | queue a job; body `{format, severity?, webhook_url?, webhook_secret?}` → `202` + job |
-| POST | `/reports` | queue a combined report; body `{task_ids: [scan_id, ...], format, severity?, executive?}` → `202` + job. Accepts 1–100 unique scan IDs from one workspace; repeated findings are collapsed by group ID, then fingerprint. Executive PDF/DOCX/HTML/JSON adds a severity distribution, risk overview, and recommended remediation windows. |
+| POST | `/reports` | queue a combined report; body `{task_ids: [scan_id, ...], format, severity?, executive?, group_by?, filters?, finding_ids?}` → `202` + job. Accepts 1–100 unique scan IDs from one workspace; repeated findings are collapsed by group ID, then fingerprint. `group_by` accepts `target|vulnerability`; `filters` controls repeated scan history, proof details, false positives, informational/unverified/ignored/accepted/fixed findings, and tool configuration. `finding_ids` optionally limits a report to the Findings-page selection and each ID must belong to one of `task_ids`. `finding_ids` optionally limits a report to the Findings-page selection and each ID must belong to one of `task_ids`. Executive PDF/DOCX/HTML/JSON adds a severity distribution, risk overview, and recommended remediation windows. |
 | GET | `/reports` | list the caller's jobs (admins see all); `?task_id=&limit=&offset=` |
 | GET | `/reports/:id` | job status |
 | GET | `/reports/:id/download` | the artifact (finished jobs only) |

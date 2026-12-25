@@ -37,6 +37,9 @@ pub fn job_to_json(j: &ReportJobRow) -> serde_json::Value {
         "format": j.format,
         "severity_filter": j.severity_filter,
         "executive": j.executive != 0,
+        "filters": serde_json::from_str::<serde_json::Value>(&j.filters_json).unwrap_or_else(|_| json!({})),
+        "group_by": j.group_by,
+        "finding_ids": serde_json::from_str::<Vec<String>>(&j.finding_ids_json).unwrap_or_default(),
         "status": j.status,
         "error": j.error,
         "file_bytes": j.file_bytes,
@@ -123,16 +126,31 @@ async fn render_job(state: &SharedState, job: &ReportJobRow) -> Result<(String, 
     }
     let mut source_tasks = Vec::with_capacity(task_ids.len());
     let mut findings = Vec::new();
+    let mut targets = std::collections::HashMap::new();
+    let selected_finding_ids: Vec<String> = serde_json::from_str(&job.finding_ids_json)
+        .map_err(|e| format!("invalid finding selection payload: {e}"))?;
     for task_id in &task_ids {
         let task = repo::tasks::get(&state.db, task_id)
             .await
             .map_err(|e| format!("task {task_id} no longer available: {e}"))?;
-        findings.extend(
-            repo::findings::list_all_for_task(&state.db, task_id)
-                .await
-                .map_err(|e| format!("cannot load findings for task {task_id}: {e}"))?,
-        );
+        if selected_finding_ids.is_empty() {
+            findings.extend(
+                repo::findings::list_all_for_task(&state.db, task_id)
+                    .await
+                    .map_err(|e| format!("cannot load findings for task {task_id}: {e}"))?,
+            );
+        }
+        targets.insert(task_id.clone(), task.target.clone().unwrap_or_default());
         source_tasks.push(task);
+    }
+    if !selected_finding_ids.is_empty() {
+        for finding_id in selected_finding_ids {
+            findings.push(
+                repo::findings::get(&state.db, &finding_id)
+                    .await
+                    .map_err(|e| format!("cannot load selected finding {finding_id}: {e}"))?,
+            );
+        }
     }
     let mut manual_findings: Vec<secuscan_db::models::FindingRow> =
         serde_json::from_str(&job.manual_findings_json)
@@ -147,24 +165,44 @@ async fn render_job(state: &SharedState, job: &ReportJobRow) -> Result<(String, 
     task.plugin_name = format!("Aggregated report · {} scans", task_ids.len());
     task.target = Some(format!("{} source scans", task_ids.len()));
 
-    // A dedup group represents one finding across repeated scans. Pre-v4 rows
-    // fall back to their stable fingerprint, then their own ID.
-    let mut unique = std::collections::BTreeMap::new();
-    for finding in findings {
-        let identity = finding
-            .group_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("group:{id}"))
-            .or_else(|| finding.fingerprint.as_deref().map(|fp| format!("fp:{fp}")))
-            .unwrap_or_else(|| format!("id:{}", finding.id));
-        unique.entry(identity).or_insert(finding);
+    let filters: reports_render::ReportFilters = serde_json::from_str(&job.filters_json)
+        .map_err(|e| format!("invalid report filters: {e}"))?;
+    if !filters.include_history {
+        // A dedup group represents one finding across repeated scans. Pre-v4
+        // rows fall back to their stable fingerprint, then their own ID.
+        let mut unique = std::collections::BTreeMap::new();
+        for finding in findings {
+            let identity = finding
+                .group_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("group:{id}"))
+                .or_else(|| finding.fingerprint.as_deref().map(|fp| format!("fp:{fp}")))
+                .unwrap_or_else(|| format!("id:{}", finding.id));
+            unique.entry(identity).or_insert(finding);
+        }
+        findings = unique.into_values().collect();
     }
-    let findings: Vec<_> = unique.into_values().collect();
+    reports_render::apply_report_filters(&mut findings, &filters);
     let filtered = reports_render::filter_min_severity(&findings, job.severity_filter.as_deref());
-    let owned: Vec<_> = reports_render::filter_report_visible(&filtered, false)
-        .into_iter()
-        .collect();
+    let mut owned = reports_render::filter_report_visible(&filtered, true);
+    match job.group_by.as_deref() {
+        Some("target") => owned.sort_by_key(|finding| {
+            targets
+                .get(&finding.task_id)
+                .cloned()
+                .unwrap_or_else(|| "Manual findings".into())
+        }),
+        Some("vulnerability") => owned.sort_by_key(|finding| {
+            format!(
+                "{}:{}:{}",
+                finding.cve.as_deref().unwrap_or(""),
+                finding.category.to_ascii_lowercase(),
+                finding.title.to_ascii_lowercase()
+            )
+        }),
+        _ => {}
+    }
 
     let brand = reports_render::load_branding(&state.db).await;
     let rendered =

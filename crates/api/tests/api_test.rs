@@ -2615,7 +2615,15 @@ async fn engagement_report_includes_manual_findings_and_scans() {
     let response = c
         .post(format!("{}/engagements/{engagement_id}/reports", s.base))
         .bearer_auth(&token)
-        .json(&serde_json::json!({"format": "json", "executive": true}))
+        .json(&serde_json::json!({
+            "format": "json",
+            "executive": true,
+            "group_by": "vulnerability",
+            "filters": {
+                "include_informational": false,
+                "include_how_to_reproduce": false
+            }
+        }))
         .send()
         .await
         .unwrap();
@@ -2643,6 +2651,7 @@ async fn engagement_report_includes_manual_findings_and_scans() {
         .unwrap();
     let findings = report["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 4);
+    assert!(findings.iter().all(|f| f["proof"] == ""));
     assert!(findings
         .iter()
         .any(|f| f["title"] == "Manual access-control weakness (verified)"));
@@ -2735,6 +2744,54 @@ async fn report_job_lifecycle_downloads_every_format() {
         .iter()
         .all(|j| j["task_id"] == serde_json::json!(task)));
 
+    let source_findings = secuscan_db::repo::findings::list_all_for_task(&s.state.db, &task)
+        .await
+        .unwrap();
+    let selected_id = source_findings[0].id.clone();
+    let selected_response = c
+        .post(format!("{}/reports", s.base))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "task_ids": [&task],
+            "finding_ids": [&selected_id],
+            "format": "json",
+            "filters": {"include_how_to_reproduce": false}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(selected_response.status(), 202);
+    let selected_job: serde_json::Value = selected_response.json().await.unwrap();
+    assert_eq!(
+        selected_job["finding_ids"],
+        serde_json::json!([selected_id])
+    );
+    let selected_done =
+        wait_report_terminal(&c, &s.base, &token, selected_job["id"].as_str().unwrap()).await;
+    assert_eq!(selected_done["status"], "finished", "{selected_done}");
+    let selected_report: serde_json::Value = c
+        .get(format!(
+            "{}/reports/{}/download",
+            s.base,
+            selected_job["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        selected_report["findings"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default(),
+        1,
+        "{selected_report}"
+    );
+    assert_eq!(selected_report["findings"][0]["proof"], "");
+
     // Aggregation deduplicates the same scanner findings across repeated
     // scans and records both source task IDs on the job.
     let task2 = sevtest_task(&c, &s.base, &token).await;
@@ -2745,6 +2802,8 @@ async fn report_job_lifecycle_downloads_every_format() {
             "task_ids": [&task, &task2],
             "format": "json",
             "executive": true,
+            "group_by": "vulnerability",
+            "filters": {"include_history": false},
         }))
         .send()
         .await
@@ -2752,6 +2811,8 @@ async fn report_job_lifecycle_downloads_every_format() {
     assert_eq!(resp.status(), 202, "aggregate create: {}", resp.status());
     let aggregate: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(aggregate["task_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(aggregate["group_by"], "vulnerability");
+    assert_eq!(aggregate["filters"]["include_history"], false);
     let aggregate_id = aggregate["id"].as_str().unwrap();
     let done = wait_report_terminal(&c, &s.base, &token, aggregate_id).await;
     assert_eq!(done["status"], "finished", "aggregate job failed: {done}");
