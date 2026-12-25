@@ -485,6 +485,22 @@ function FindingEvidencePanel({ findingId, enabled }: { findingId: string; enabl
                   </div>
                 ))}
               </div>
+            ) : item.evidence_type === 'screenshot' ? (
+              <div className="mt-3">
+                {(() => {
+                  const raw = typeof item.content === 'string'
+                    ? item.content
+                    : String(item.content.data_url ?? item.content.base64 ?? '')
+                  const src = /^data:image\/(?:png|jpeg|webp);base64,/i.test(raw)
+                    ? raw
+                    : raw && /^[A-Za-z0-9+/]+=*$/.test(raw)
+                      ? `data:image/png;base64,${raw}`
+                      : ''
+                  return src
+                    ? <img className="max-h-[560px] max-w-full rounded border border-slate-200" src={src} alt="Finding evidence screenshot" />
+                    : <p className="text-xs text-slate-500">Screenshot data is not in a supported image format.</p>
+                })()}
+              </div>
             ) : (
               <pre className="mt-3 max-h-72 overflow-auto rounded bg-slate-900 p-3 font-mono text-xs text-slate-200">
                 {JSON.stringify(item.content, null, 2)}
