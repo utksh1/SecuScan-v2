@@ -152,6 +152,7 @@ info = "info"
 unknown = "info"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "nuclei sends active probe traffic based on its template library. Only scan authorized targets."

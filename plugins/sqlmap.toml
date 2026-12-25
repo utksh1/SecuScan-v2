@@ -94,6 +94,7 @@ description = "sqlmap found no injectable parameters at the configured level/ris
 category = "Injection"
 
 [safety]
+permission_schema_version = 1
 level = "exploit"
 requires_consent = true
 consent_message = "EXPLICIT AUTHORIZATION REQUIRED: sqlmap actively exploits SQL injection and may modify or extract data. Use only on systems you own or are contracted to test."

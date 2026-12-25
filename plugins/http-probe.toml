@@ -138,6 +138,7 @@ metadata_fields = [
 "503" = "medium"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "httpx sends HTTP HEAD/GET probes. Only scan authorized targets."

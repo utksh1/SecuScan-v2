@@ -94,6 +94,7 @@ remediation = "Restrict HostKeyAlgorithms, KexAlgorithms, and Ciphers to modern 
 category = "Cryptography"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Connects to TCP 22 and enumerates algorithms. Only scan authorized hosts."

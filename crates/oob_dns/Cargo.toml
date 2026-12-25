@@ -16,6 +16,3 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = { workspace = true }
 chrono = { workspace = true }
-hickory-server = { version = "0.24", optional = true }
-hickory-resolver = { version = "0.24", optional = true }
-hickory-proto = { version = "0.24", optional = true }

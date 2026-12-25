@@ -32,6 +32,7 @@ pattern = '^[0-9a-fA-F.:\[\]]+$'
 message = "Must be an IPv4 or IPv6 address"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "DNS lookups are sent to your configured resolver."

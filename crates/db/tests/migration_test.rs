@@ -135,7 +135,10 @@ async fn migration_0019_deduplicates_null_workspace_groups_and_fp_memory() {
     // Apply only pre-0019 migrations so we can seed duplicate NULL-workspace rows.
     let migrator = sqlx::migrate!("./migrations");
     for m in migrator.iter().filter(|m| m.version < 19) {
-        sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(m.sql.as_str()))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     let user = repo::users::create(&pool, "mig@example.com", "Mig", "hash", "admin")
@@ -193,7 +196,10 @@ async fn migration_0019_deduplicates_null_workspace_groups_and_fp_memory() {
 
     // Now run migrations 0019+
     for m in migrator.iter().filter(|m| m.version >= 19) {
-        sqlx::raw_sql(&m.sql).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(m.sql.as_str()))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     let group_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM finding_groups")

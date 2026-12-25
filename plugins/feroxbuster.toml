@@ -71,6 +71,7 @@ category = "Content Discovery"
 severity = "info"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "feroxbuster recursively requests wordlist paths. Only scan authorized targets."

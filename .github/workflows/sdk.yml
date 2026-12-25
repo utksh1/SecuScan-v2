@@ -11,7 +11,7 @@ jobs:
   python-sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - name: Generate Python SDK
@@ -24,7 +24,7 @@ jobs:
   typescript-sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Generate TypeScript SDK
         run: |
           docker run --rm -v "$PWD:/out" openapitools/openapi-generator-cli:v7.6.0 generate \

@@ -213,6 +213,14 @@ pub struct SafetySpec {
     /// denied capabilities block task creation.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Version of the capability vocabulary and admission semantics.
+    /// Missing values are interpreted as v1 for existing plugin manifests.
+    #[serde(default = "default_permission_schema_version")]
+    pub permission_schema_version: u16,
+}
+
+fn default_permission_schema_version() -> u16 {
+    1
 }
 
 fn default_true() -> bool {

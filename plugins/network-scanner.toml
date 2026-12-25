@@ -86,6 +86,7 @@ default = "top-100"
 placeholder = "top-100, or 22,80,443, or 1-65535"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Network vulnerability scanning affects hosts and networks. Only scan systems you own or are authorized to test."

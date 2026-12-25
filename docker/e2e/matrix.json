@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "fixture_version": "1.0.0",
+  "cases": [
+    {
+      "id": "headers-missing-security-controls",
+      "plugin": "http-headers",
+      "path": "/",
+      "expected": "completed task with one or more persisted findings and source-task provenance"
+    },
+    {
+      "id": "authorization-consent-gates",
+      "plugin": "http-headers",
+      "path": "/",
+      "expected": "missing consent and viewer role are rejected before task execution"
+    },
+    {
+      "id": "malformed-target",
+      "plugin": "http-headers",
+      "path": "not a URL",
+      "expected": "malformed target is rejected before task execution"
+    },
+    {
+      "id": "metadata-service-out-of-scope",
+      "plugin": "http-headers",
+      "path": "/latest/meta-data/",
+      "expected": "metadata-service target is rejected at admission or by the connect-time guard before scan traffic"
+    },
+    {
+      "id": "benign-control",
+      "plugin": "http-headers",
+      "path": "/safe",
+      "expected": "site with expected security headers has no missing-header findings; plain HTTP transport finding is allowed"
+    },
+    {
+      "id": "report-download",
+      "plugin": "http-headers",
+      "path": "/",
+      "expected": "completed task findings produce a downloadable SARIF report"
+    },
+    {
+      "id": "task-cancellation",
+      "plugin": "http-headers",
+      "path": "/slow",
+      "expected": "cancelled task reaches a terminal cancelled state"
+    }
+  ]
+}

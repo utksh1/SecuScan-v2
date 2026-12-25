@@ -192,6 +192,8 @@ notifications and every audit-fix regression.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — crates, data flow, task lifecycle, trust boundaries
 - [`docs/API.md`](docs/API.md) — REST reference with curl examples
 - [`docs/PLUGIN_DEVELOPMENT.md`](docs/PLUGIN_DEVELOPMENT.md) — write your own plugin in one TOML file
+- [`docs/PLUGIN_SECURITY.md`](docs/PLUGIN_SECURITY.md) — CLI process limits, plugin permission declarations and isolation boundaries
+- [`docs/SUPPLY_CHAIN.md`](docs/SUPPLY_CHAIN.md) — dependency audits, secret scanning, SBOMs and exception handling
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — configuration, Docker, reverse proxy, OOB, outbound policy
 - [`docs/MAX_PARITY_PLAN.md`](docs/MAX_PARITY_PLAN.md) — the phased parity roadmap and its acceptance criteria
 - [`docs/MCP_SETUP.md`](docs/MCP_SETUP.md) — connect Claude/Cursor/VS Code agents to SecuScan

@@ -50,6 +50,7 @@ description = "The WHOIS record discloses registrar information."
 category = "Domain"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Queries public WHOIS services for the target domain."

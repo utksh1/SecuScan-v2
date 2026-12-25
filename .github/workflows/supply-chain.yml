@@ -1,0 +1,101 @@
+name: supply-chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    name: Lockfile dependency audits
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit Cargo.lock
+        run: cargo audit --file Cargo.lock
+      - name: Audit npm lockfile
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Prove npm audit rejects a known vulnerable fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf "$fixture_dir"' EXIT
+          cp fixtures/supply-chain/vulnerable-npm/package.json "$fixture_dir/package.json"
+          npm install --prefix "$fixture_dir" --package-lock-only --ignore-scripts --no-audit --no-fund
+          if npm audit --prefix "$fixture_dir" --audit-level=moderate; then
+            echo "npm audit unexpectedly accepted the controlled vulnerable dependency"
+            exit 1
+          fi
+
+  secret-scan:
+    name: Full-history secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Scan commits and working tree
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_VERSION: "8.30.1"
+      - name: Prove Gitleaks detects a temporary dummy secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf "$fixture_dir"' EXIT
+          dummy_prefix="$(printf 'ghp')"
+          dummy_token="${dummy_prefix}_$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')"
+          printf 'GITHUB_TOKEN=%s\n' "$dummy_token" > "$fixture_dir/dummy.env"
+          if docker run --rm \
+            -v "$fixture_dir:/scan:ro" \
+            -v "$PWD/.gitleaks.toml:/config/gitleaks.toml:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            detect --config /config/gitleaks.toml --no-git --source /scan --redact --no-banner; then
+            echo "Gitleaks unexpectedly accepted the controlled dummy secret"
+            exit 1
+          fi
+
+  sbom:
+    name: Build image and attach SPDX SBOM
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build release image
+        run: docker build -f docker/Dockerfile -t secuscan-v2:${GITHUB_SHA} .
+      - name: Generate SPDX JSON SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: secuscan-v2:${{ github.sha }}
+          format: spdx-json
+          artifact-name: secuscan-${{ github.sha }}.spdx.json
+          output-file: secuscan.spdx.json
+

@@ -250,6 +250,7 @@ remediation = "Investigate the specific service version and NSE result, then pat
 category = "Vulnerability"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Port scanning may trigger IDS/IPS alerts. Only scan authorized targets."

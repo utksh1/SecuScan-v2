@@ -196,6 +196,7 @@ category = "TLS"
 description = "Insecure renegotiation enables prefix-injection attacks."
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "testssl.sh opens many TLS connections to the target — no attack payloads."

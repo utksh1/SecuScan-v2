@@ -60,6 +60,7 @@ category = "Reachability"
 severity = "info"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "Sends a small number of ICMP echo requests."

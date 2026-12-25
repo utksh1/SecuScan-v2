@@ -46,7 +46,9 @@ impl NativeScanner for TlsCheckScanner {
         );
 
         let roots = public_roots();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(crate::tls_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("ring provider supports rustls safe protocol versions")
             .with_root_certificates(roots)
             .with_no_client_auth();
         let connector = TlsConnector::from(Arc::new(config));
@@ -332,10 +334,13 @@ mod tests {
         let key_der =
             rustls::pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der()).unwrap();
 
-        let mut server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .unwrap();
+        let mut server_config =
+            rustls::ServerConfig::builder_with_provider(crate::tls_provider().into())
+                .with_safe_default_protocol_versions()
+                .expect("ring provider supports rustls safe protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der], key_der)
+                .unwrap();
         server_config.alpn_protocols = Vec::new();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
 

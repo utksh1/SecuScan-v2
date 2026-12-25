@@ -74,6 +74,7 @@ category = "DNS"
 severity = "info"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "subfinder queries public third-party sources about the domain."

@@ -147,6 +147,7 @@ metadata_fields = [
 "27017" = "low"
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "naabu sends SYN/connect probes at high rate. Only scan authorized targets; rate-limit on shared networks."

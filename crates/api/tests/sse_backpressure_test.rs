@@ -965,7 +965,7 @@ async fn structured_logs_redact_secrets_and_omit_raw_payloads() {
              SELECT RAISE(ABORT, 'upstream rejected Authorization: Bearer {secret_bearer} x-api-key: {secret_scsk} token={secret_scmcp} url=https://alice:{secret_url_pw}@internal.example.test/hook');
          END;"
     );
-    sqlx::query(&trigger_sql)
+    sqlx::query(sqlx::AssertSqlSafe(trigger_sql.as_str()))
         .execute(&s.state.db)
         .await
         .unwrap();

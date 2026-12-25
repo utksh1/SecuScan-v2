@@ -91,6 +91,7 @@ type = "boolean"
 default = false
 
 [safety]
+permission_schema_version = 1
 level = "safe"
 requires_consent = true
 consent_message = "UDP scanning may trigger IDS/IPS alerts. Only scan hosts you own or are authorized to test."

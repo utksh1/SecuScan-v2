@@ -48,6 +48,7 @@ min = 1000
 max = 30000
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Sends one extra query parameter per name. Only scan authorized targets."

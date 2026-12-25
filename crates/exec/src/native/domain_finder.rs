@@ -388,7 +388,9 @@ async fn read_subject_org(
 
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(crate::tls_provider().into())
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports rustls safe protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(std::sync::Arc::new(config));

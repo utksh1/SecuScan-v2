@@ -1,0 +1,86 @@
+services:
+  secuscan:
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+    image: secuscan-e2e:local
+    ports:
+      - "127.0.0.1:${SECUSCAN_E2E_PORT:-18081}:8080"
+    environment:
+      SECUSCAN_ADDR: 0.0.0.0:8080
+      SECUSCAN_ENV: production
+      SECUSCAN_JWT_SECRET: ${SECUSCAN_JWT_SECRET:?set SECUSCAN_JWT_SECRET}
+      SECUSCAN_ADMIN_EMAIL: ${SECUSCAN_ADMIN_EMAIL:-e2e-admin@secuscan.local}
+      SECUSCAN_ADMIN_PASSWORD: ${SECUSCAN_ADMIN_PASSWORD:?set SECUSCAN_ADMIN_PASSWORD}
+      SECUSCAN_OUTBOUND_ALLOW_PRIVATE: "true"
+      SECUSCAN_DB_URL: sqlite:///app/data/secuscan.db?mode=rwc
+    volumes:
+      - secuscan-e2e-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 192
+    mem_limit: 2g
+    cpus: 2
+    depends_on:
+      - vuln-app
+    networks:
+      - scan-lab
+
+  vuln-app:
+    build:
+      context: ../..
+      dockerfile: docker/e2e/vuln-app.Dockerfile
+    image: secuscan-e2e-fixture:local
+    expose:
+      - "8899"
+    networks:
+      - scan-lab
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 1
+
+  e2e-runner:
+    image: node:24-slim
+    working_dir: /workspace
+    command: ["node", "scripts/e2e_docker.mjs"]
+    environment:
+      SECUSCAN_E2E_INNER: "true"
+      SECUSCAN_ADMIN_EMAIL: ${SECUSCAN_ADMIN_EMAIL:?set SECUSCAN_ADMIN_EMAIL}
+      SECUSCAN_ADMIN_PASSWORD: ${SECUSCAN_ADMIN_PASSWORD:?set SECUSCAN_ADMIN_PASSWORD}
+      SECUSCAN_JWT_SECRET: ${SECUSCAN_JWT_SECRET:?set SECUSCAN_JWT_SECRET}
+    volumes:
+      - ../..:/workspace:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 1
+    depends_on:
+      - secuscan
+      - vuln-app
+    networks:
+      - scan-lab
+
+volumes:
+  secuscan-e2e-data:
+
+networks:
+  scan-lab:
+    internal: true

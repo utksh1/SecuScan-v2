@@ -109,6 +109,7 @@ remediation = "Delete the dangling CNAME or reclaim the resource at the provider
 category = "Subdomain Takeover"
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "subzy sends HTTP probes to verify takeover candidates. Only scan authorized targets."

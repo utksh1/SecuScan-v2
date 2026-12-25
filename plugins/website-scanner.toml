@@ -57,6 +57,7 @@ min = 1000
 max = 60000
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Sends a bounded crawl plus detection payloads. Only scan systems you are authorized to test."

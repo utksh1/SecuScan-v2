@@ -7,6 +7,14 @@ const body = (html, headers = {}) => ({ html, headers })
 
 const routes = {
   '/': body('<html><body><h1>Welcome</h1><a href="/?q=hello">search</a></body></html>'),
+  '/safe': body('<html><body><h1>Hardened fixture</h1></body></html>', {
+    'content-security-policy': "default-src 'self'",
+    'strict-transport-security': 'max-age=31536000; includeSubDomains',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  }),
   '/.git/HEAD': body('ref: refs/heads/main\n', { 'content-type': 'text/plain' }),
   '/.git/config': body('[core]\n\trepositoryformatversion = 0\n\tbare = false\n', { 'content-type': 'text/plain' }),
   '/.env': body('APP_ENV=production\nDB_PASSWORD=s3cr3t-p4ss\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n', { 'content-type': 'text/plain' }),
@@ -20,6 +28,16 @@ const routes = {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   const path = url.pathname
+
+  if (path === '/slow') {
+    setTimeout(() => {
+      if (!res.destroyed) {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<html><body>slow fixture response</body></html>')
+      }
+    }, 5_000)
+    return
+  }
 
   // Reflected parameter for dalfox: /?q=<payload> echoes back unencoded.
   if (path === '/' && url.searchParams.has('q')) {
@@ -39,4 +57,4 @@ const server = http.createServer((req, res) => {
   res.end('<html><body><h1>404 Not Found</h1></body></html>')
 })
 
-server.listen(8899, '127.0.0.1', () => console.log('vuln-app on :8899'))
+server.listen(8899, process.env.SECUSCAN_VULN_APP_HOST ?? '127.0.0.1', () => console.log('vuln-app on :8899'))

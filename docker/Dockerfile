@@ -1,5 +1,5 @@
 # Multi-stage build: frontend (node) → backend (cargo) → slim runtime.
-FROM node:20-slim AS frontend
+FROM node:24-slim AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -30,6 +30,7 @@ COPY --from=backend /build/target/release/secuscan ./secuscan
 COPY --from=backend /build/target/release/secuscan-oob-dns ./secuscan-oob-dns
 COPY --from=backend /build/plugins ./plugins
 COPY --from=frontend /build/dist ./frontend/dist
+RUN install -d -o secuscan -g secuscan /app/data
 
 USER secuscan
 ENV SECUSCAN_ADDR=127.0.0.1:8080 \

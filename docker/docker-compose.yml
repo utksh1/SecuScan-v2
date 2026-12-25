@@ -18,6 +18,16 @@ services:
       SECUSCAN_ADMIN_PASSWORD: ${SECUSCAN_ADMIN_PASSWORD:-}
     volumes:
       - secuscan-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 4
     restart: unless-stopped
 
   # Optional DNS OOB receiver for blind-vulnerability callbacks. Opt-in:

@@ -94,6 +94,7 @@ min = 1000
 max = 60000
 
 [safety]
+permission_schema_version = 1
 level = "intrusive"
 requires_consent = true
 consent_message = "Probes documented GET endpoints and GraphQL introspection. Only scan APIs you are authorized to test."

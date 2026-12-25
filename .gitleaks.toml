@@ -1,0 +1,16 @@
+title = "SecuScan secret scanning rules"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The local vulnerable-app fixture serves deterministic dummy credentials as scan bait; it contains no live credentials."
+paths = ["scripts/vuln-app\\.mjs"]
+
+[[allowlists]]
+description = "These exact JWT values are deterministic negative-test fixtures and cannot authenticate to any deployment."
+regexes = [
+  "ci-smoke-secret-32bytes-long-aaaa",
+  "e2e-verify-secret-32bytes-long-aaaa",
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+]

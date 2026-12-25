@@ -139,7 +139,7 @@ pub async fn list(pool: &SqlitePool, f: &TaskListFilters) -> DbResult<Vec<TaskRo
            {ws_clause} \
          ORDER BY created_at DESC LIMIT {p_lim} OFFSET {p_off}"
     );
-    let mut q = sqlx::query_as::<_, TaskRow>(&sql)
+    let mut q = sqlx::query_as::<_, TaskRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&f.user_id)
         .bind(&f.status)
         .bind(&f.plugin_id)
@@ -173,7 +173,7 @@ pub async fn count(pool: &SqlitePool, f: &TaskListFilters) -> DbResult<i64> {
            AND (?5 IS NULL OR target LIKE '%' || ?5 || '%' OR plugin_name LIKE '%' || ?5 || '%') \
            {ws_clause}"
     );
-    let mut q = sqlx::query_scalar::<_, i64>(&sql)
+    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&f.user_id)
         .bind(&f.status)
         .bind(&f.plugin_id)
@@ -562,7 +562,7 @@ pub async fn recent_scoped(
          {ws_clause} \
          ORDER BY created_at DESC LIMIT {p_lim}"
     );
-    let mut q = sqlx::query_as::<_, TaskRow>(&sql).bind(user_id);
+    let mut q = sqlx::query_as::<_, TaskRow>(sqlx::AssertSqlSafe(sql.as_str())).bind(user_id);
     if let Some(id) = ws_bind {
         q = q.bind(id);
     }

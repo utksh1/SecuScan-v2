@@ -172,6 +172,7 @@ mod tests {
                 max_concurrent,
                 max_per_hour,
                 capabilities: vec![],
+                permission_schema_version: 1,
             },
             dependencies: DepsSpec::default(),
             available: true,

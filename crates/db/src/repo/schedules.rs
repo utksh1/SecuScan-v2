@@ -149,7 +149,8 @@ pub async fn list(pool: &SqlitePool, f: &ScheduleListFilters) -> DbResult<Vec<Sc
          {ws_clause} \
          ORDER BY created_at DESC LIMIT {p_lim} OFFSET {p_off}"
     );
-    let mut q = sqlx::query_as::<_, ScheduleRow>(&sql).bind(&f.user_id);
+    let mut q =
+        sqlx::query_as::<_, ScheduleRow>(sqlx::AssertSqlSafe(sql.as_str())).bind(&f.user_id);
     if let Some(id) = ws_bind {
         q = q.bind(id);
     }
@@ -172,7 +173,7 @@ pub async fn count(pool: &SqlitePool, f: &ScheduleListFilters) -> DbResult<i64> 
          )) \
          {ws_clause}"
     );
-    let mut q = sqlx::query_scalar::<_, i64>(&sql).bind(&f.user_id);
+    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str())).bind(&f.user_id);
     if let Some(id) = ws_bind {
         q = q.bind(id);
     }

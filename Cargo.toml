@@ -28,7 +28,7 @@ axum = { version = "0.7", features = ["macros", "multipart"] }
 tower = { version = "0.5" }
 tower-http = { version = "0.6", features = ["trace", "cors", "fs", "timeout", "limit"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
@@ -53,7 +53,7 @@ hmac = "0.12"
 aes-gcm = "0.10"
 base64 = "0.22"
 # Report renderers (async report jobs).
-rust_xlsxwriter = "0.79"
+rust_xlsxwriter = "0.107"
 docx-rs = "0.4"
 genpdf = { version = "0.2", features = ["images"] }
 
