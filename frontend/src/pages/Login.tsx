@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ShieldCheck, AlertCircle } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
+import { useI18n } from '@/i18n'
 
 export function LoginPage() {
   const { login, completeTwoFactor } = useAuth()
+  const { t: tr } = useI18n()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -36,7 +38,7 @@ export function LoginPage() {
       }
       navigate('/', { replace: true })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed')
+      setError(err instanceof Error ? err.message : tr('login.failed'))
     } finally {
       setBusy(false)
     }
@@ -52,7 +54,7 @@ export function LoginPage() {
           <div className="text-center">
             <h1 className="text-2xl font-semibold tracking-tight text-white">SecuScan</h1>
             <p className="mt-1 text-sm text-slate-400">
-              Local-first security scanning workspace
+              {tr('login.tagline')}
             </p>
           </div>
         </div>
@@ -60,18 +62,18 @@ export function LoginPage() {
         <form onSubmit={onSubmit} className="card space-y-4 p-6" noValidate>
           {!challengeToken ? <>
             <div>
-              <label htmlFor="email" className="label">Email</label>
-              <input id="email" type="email" autoComplete="username" className="input" placeholder="admin@secuscan.local" value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!error} />
+              <label htmlFor="email" className="label">{tr('login.email')}</label>
+              <input id="email" type="email" autoComplete="username" className="input" placeholder={tr('login.emailPlaceholder')} value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!error} />
             </div>
             <div>
-              <label htmlFor="password" className="label">Password</label>
-              <input id="password" type="password" autoComplete="current-password" className="input" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!error} />
+              <label htmlFor="password" className="label">{tr('login.password')}</label>
+              <input id="password" type="password" autoComplete="current-password" className="input" placeholder={tr('login.passwordPlaceholder')} value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!error} />
             </div>
           </> : <div>
-            <label htmlFor="totp-code" className="label">{useRecoveryCode ? 'Recovery code' : 'Authenticator code'}</label>
+            <label htmlFor="totp-code" className="label">{useRecoveryCode ? tr('login.recoveryCode') : tr('login.authenticatorCode')}</label>
             <input id="totp-code" autoFocus inputMode={useRecoveryCode ? 'text' : 'numeric'} autoComplete="one-time-code" className="input" value={secondFactorCode} onChange={(e) => setSecondFactorCode(e.target.value)} aria-invalid={!!error} />
             <button type="button" className="mt-2 text-xs text-blue-600" onClick={() => { setUseRecoveryCode((value) => !value); setSecondFactorCode('') }}>
-              Use a {useRecoveryCode ? 'TOTP code' : 'recovery code'} instead
+              {useRecoveryCode ? tr('login.useTotpInstead') : tr('login.useRecoveryInstead')}
             </button>
           </div>}
 
@@ -86,11 +88,11 @@ export function LoginPage() {
           )}
 
           <button type="submit" className="btn-primary w-full" disabled={!valid || busy}>
-            {busy ? 'Signing in…' : challengeToken ? 'Verify and sign in' : 'Sign in'}
+            {busy ? tr('login.signingIn') : challengeToken ? tr('login.verifyAndSignIn') : tr('login.signIn')}
           </button>
 
           <p className="text-center text-xs text-slate-400">
-            Use only against systems you are authorized to assess.
+            {tr('login.authorizedNotice')}
           </p>
         </form>
       </div>

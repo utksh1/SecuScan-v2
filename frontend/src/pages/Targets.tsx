@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Targets: registered assets of the current workspace (pentest-tools.com
 // style asset registry). Registered targets can be quick-launched into a
 // scan; per-target scan counts and last-scanned times surface scan health.
@@ -36,6 +37,7 @@ function KindBadge({ kind }: { kind: string }) {
 }
 
 export function TargetsPage() {
+  const { t: tr } = useI18n()
   const { current, workspaces, selected, select } = useWorkspace()
   const { user } = useAuth()
   const qc = useQueryClient()
@@ -148,16 +150,14 @@ export function TargetsPage() {
         <div className="card p-6">
           <h2 className="flex items-center gap-2 text-base font-semibold text-slate-800">
             <Layers className="h-4 w-4 text-brand-600" />
-            Personal scope
+            {tr("Personal scope")}
           </h2>
           <p className="mt-2 text-sm text-slate-500">
-            Ad-hoc scans without a workspace live in your Personal scope. Targets are a
-            workspace concept — switch to a workspace (or create one below) to register
-            assets and track their scan history.
+            {tr("Ad-hoc scans without a workspace live in your Personal scope. Targets are a workspace concept — switch to a workspace (or create one below) to register assets and track their scan history.")}
           </p>
           <div className="mt-4 space-y-3">
             <div className="text-xs font-medium uppercase tracking-wide text-slate-400">
-              Workspaces ({workspaces.length})
+              {tr("Workspaces (")}{workspaces.length})
             </div>
             {workspaces.map((w) => (
               <div
@@ -167,7 +167,7 @@ export function TargetsPage() {
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium text-slate-800">{w.name}</div>
                   <div className="text-xs text-slate-500">
-                    {w.targets_total} targets · {w.tasks_total} tasks
+                    {w.targets_total} {tr("targets ·")} {w.tasks_total} {tr("tasks")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -175,12 +175,12 @@ export function TargetsPage() {
                     className="btn-secondary"
                     onClick={() => select(w.id)}
                   >
-                    Open
+                    {tr("Open")}
                   </button>
                   {user?.role === 'admin' && (
                     <button
                       className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                      title="Delete workspace"
+                      title={tr("Delete workspace")}
                       onClick={() => {
                         if (confirm(`Delete workspace "${w.name}"? Its tasks move to the Personal scope; registered targets are removed.`))
                           deleteWorkspace.mutate(w.id)
@@ -202,13 +202,13 @@ export function TargetsPage() {
               >
                 <input
                   className="input"
-                  placeholder="New workspace name…"
+                  placeholder={tr("New workspace name…")}
                   value={newWsName}
                   onChange={(e) => setNewWsName(e.target.value)}
                   maxLength={100}
                 />
                 <button className="btn-primary shrink-0" type="submit" disabled={!newWsName.trim()}>
-                  <Plus className="mr-1 h-4 w-4" /> Create
+                  <Plus className="mr-1 h-4 w-4" /> {tr("Create")}
                 </button>
               </form>
             )}
@@ -219,11 +219,11 @@ export function TargetsPage() {
     )
   }
 
-  if (targetsQuery.isLoading) return <Spinner label="Loading targets…" />
+  if (targetsQuery.isLoading) return <Spinner label={tr('Loading targets…')} />
   if (targetsQuery.error)
     return (
       <ErrorNote
-        message={targetsQuery.error instanceof Error ? targetsQuery.error.message : 'Failed to load'}
+        message={targetsQuery.error instanceof Error ? targetsQuery.error.message : tr('Failed to load')}
       />
     )
 
@@ -244,12 +244,12 @@ export function TargetsPage() {
         >
           <div className="min-w-[240px] flex-1">
             <label className="mb-1 block text-xs font-medium text-slate-600" htmlFor="target-name">
-              Register a target
+              {tr("Register a target")}
             </label>
             <input
               id="target-name"
               className="input"
-              placeholder="example.com · 192.168.1.10 · https://app.example.com"
+              placeholder={tr("example.com · 192.168.1.10 · https://app.example.com")}
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={255}
@@ -257,19 +257,19 @@ export function TargetsPage() {
           </div>
           <div className="min-w-[200px] flex-1">
             <label className="mb-1 block text-xs font-medium text-slate-600" htmlFor="target-desc">
-              Description <span className="text-slate-400">(optional)</span>
+              {tr("Description")} <span className="text-slate-400">{tr("(optional)")}</span>
             </label>
             <input
               id="target-desc"
               className="input"
-              placeholder="Production web tier…"
+              placeholder={tr("Production web tier…")}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               maxLength={2000}
             />
           </div>
           <button className="btn-primary mt-6 shrink-0" type="submit" disabled={addTarget.isPending}>
-            <Plus className="mr-1 h-4 w-4" /> Add target
+            <Plus className="mr-1 h-4 w-4" /> {tr("Add target")}
           </button>
           {formError && <div className="w-full"><ErrorNote message={formError} /></div>}
         </form>
@@ -278,12 +278,12 @@ export function TargetsPage() {
       {targets.length === 0 ? (
         <EmptyState
           icon={<Crosshair className="h-10 w-10 text-slate-300" />}
-          title="No targets registered"
+          title={tr("No targets registered")}
           description="Register assets you scan regularly — hosts, IPs, URLs — to track their scan history in this workspace."
           action={
             canMutate ? (
               <Link className="btn-primary" to="/tasks/new">
-                Run an ad-hoc scan instead
+                {tr("Run an ad-hoc scan instead")}
               </Link>
             ) : undefined
           }
@@ -293,11 +293,11 @@ export function TargetsPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-3 font-medium">Target</th>
-                <th className="px-4 py-3 font-medium">Kind</th>
-                <th className="px-4 py-3 font-medium">Scans</th>
-                <th className="px-4 py-3 font-medium">Last scanned</th>
-                <th className="px-4 py-3 font-medium">Added</th>
+                <th className="px-4 py-3 font-medium">{tr("Target")}</th>
+                <th className="px-4 py-3 font-medium">{tr("Kind")}</th>
+                <th className="px-4 py-3 font-medium">{tr("Scans")}</th>
+                <th className="px-4 py-3 font-medium">{tr("Last scanned")}</th>
+                <th className="px-4 py-3 font-medium">{tr("Added")}</th>
                 <th className="px-4 py-3" />
               </tr>
             </thead>
@@ -323,7 +323,7 @@ export function TargetsPage() {
                   </td>
                   <td className="px-4 py-3">
                     {editing?.id === t.id ? (
-                      <span className="text-xs text-slate-400">re-derived on save</span>
+                      <span className="text-xs text-slate-400">{tr("re-derived on save")}</span>
                     ) : (
                       <KindBadge kind={t.kind} />
                     )}
@@ -338,14 +338,14 @@ export function TargetsPage() {
                       <Link
                         to={`/tasks/new?target=${encodeURIComponent(t.name)}`}
                         className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-brand-50 hover:text-brand-600"
-                        title="Scan this target"
+                        title={tr("Scan this target")}
                       >
                         <Play className="h-4 w-4" />
                       </Link>
                       {canMutate && (
                         <button
                           className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
-                          title="Attack this target — run a curated suite of scanners"
+                          title={tr("Attack this target — run a curated suite of scanners")}
                           onClick={() => {
                             setAttackPicker(t)
                             setAttackError(null)
@@ -358,7 +358,7 @@ export function TargetsPage() {
                         <>
                           <button
                             className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-                            title="Edit"
+                            title={tr("Edit")}
                             onClick={() => {
                               setEditing(t)
                               setEditName(t.name)
@@ -370,7 +370,7 @@ export function TargetsPage() {
                           </button>
                           <button
                             className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                            title="Delete"
+                            title={tr("Delete")}
                             onClick={() => {
                               if (confirm(`Delete target "${t.name}"?`))
                                 deleteTarget.mutate(t.id)
@@ -393,7 +393,7 @@ export function TargetsPage() {
       {editing && (
         <div className="card flex flex-wrap items-end gap-3 p-4">
           <div className="min-w-[240px] flex-1">
-            <label className="mb-1 block text-xs font-medium text-slate-600">Description</label>
+            <label className="mb-1 block text-xs font-medium text-slate-600">{tr("Description")}</label>
             <input
               className="input"
               value={editDescription}
@@ -406,10 +406,10 @@ export function TargetsPage() {
             onClick={() => updateTarget.mutate(editing)}
             disabled={!editName.trim() || updateTarget.isPending}
           >
-            Save changes
+            {tr("Save changes")}
           </button>
           <button className="btn-secondary" onClick={() => setEditing(null)}>
-            Cancel
+            {tr("Cancel")}
           </button>
         </div>
       )}
@@ -421,18 +421,17 @@ export function TargetsPage() {
             <Swords className="mt-1 h-5 w-5 shrink-0 text-rose-600" />
             <div className="flex-1">
               <h3 className="text-sm font-semibold text-slate-800">
-                Attack &ldquo;{attackPicker.name}&rdquo;
+                {tr("Attack &ldquo;")}{attackPicker.name}{tr("&rdquo;")}
               </h3>
               <p className="text-xs text-slate-500">
-                Pick a curated multi-tool suite. One task per plugin is launched in the
-                target&rsquo;s workspace; the VPN-aware admission gate still applies.
+                {tr("Pick a curated multi-tool suite. One task per plugin is launched in the target&rsquo;s workspace; the VPN-aware admission gate still applies.")}
               </p>
             </div>
             <button
               className="text-xs text-slate-400 hover:text-slate-600"
               onClick={() => setAttackPicker(null)}
             >
-              Cancel
+              {tr("Cancel")}
             </button>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -474,7 +473,7 @@ export function TargetsPage() {
                   onClick={() =>
                     attackTarget.mutate({ id: attackPicker.id, suite: opt.suite })
                   }
-                  title={disabled ? 'Not applicable for this target kind' : undefined}
+                  title={disabled ? tr('Not applicable for this target kind') : undefined}
                 >
                   <div className="text-sm font-semibold text-slate-700">{opt.title}</div>
                   <div className="mt-1 text-xs text-slate-500">{opt.desc}</div>
@@ -488,7 +487,7 @@ export function TargetsPage() {
             </div>
           )}
           {attackTarget.isPending && (
-            <div className="text-xs text-slate-500">Launching suite…</div>
+            <div className="text-xs text-slate-500">{tr("Launching suite…")}</div>
           )}
         </div>
       )}

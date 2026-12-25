@@ -33,6 +33,7 @@ import { formatDate, relativeTime } from '@/utils/format'
 import { useAuth } from '@/auth/AuthContext'
 import { useWorkspace } from '@/auth/WorkspaceContext'
 import { QRCodeSVG } from 'qrcode.react'
+import { useI18n } from '@/i18n'
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -55,6 +56,7 @@ export function SettingsPage() {
 }
 
 function TotpSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const [code, setCode] = useState('')
   const [password, setPassword] = useState('')
@@ -90,35 +92,35 @@ function TotpSection() {
 
   return <section className="card space-y-3 p-5">
     <div>
-      <h3 className="font-semibold text-slate-800">Two-factor authentication</h3>
-      <p className="mt-1 text-sm text-slate-500">Protect password sign-in with an authenticator app and one-time recovery codes.</p>
+      <h3 className="font-semibold text-slate-800">{tr('settings.mfa.title')}</h3>
+      <p className="mt-1 text-sm text-slate-500">{tr('settings.mfa.description')}</p>
     </div>
-    {status.isLoading ? <Spinner label="Loading MFA status…" /> : status.error ? <ErrorNote message="Could not load MFA status" /> : status.data?.enabled ? <>
-      <p className="text-sm text-emerald-700">Enabled · {status.data.recovery_codes_remaining} recovery codes remain.</p>
+    {status.isLoading ? <Spinner label={tr('settings.mfa.loading')} /> : status.error ? <ErrorNote message={tr('settings.mfa.loadError')} /> : status.data?.enabled ? <>
+      <p className="text-sm text-emerald-700">{tr('settings.mfa.enabled')} · {status.data.recovery_codes_remaining} {tr('settings.mfa.recoveryRemaining')}</p>
       <div className="grid gap-3 sm:grid-cols-2">
-        <input className="input" type="password" autoComplete="current-password" placeholder="Current password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <input className="input" inputMode="numeric" autoComplete="one-time-code" placeholder="Authenticator code" value={code} onChange={(e) => setCode(e.target.value)} />
+        <input className="input" type="password" autoComplete="current-password" placeholder={tr('settings.mfa.currentPassword')} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input className="input" inputMode="numeric" autoComplete="one-time-code" placeholder={tr('settings.mfa.authenticatorCode')} value={code} onChange={(e) => setCode(e.target.value)} />
       </div>
-      <button className="btn-secondary" disabled={!password || code.length !== 6 || disable.isPending} onClick={() => disable.mutate()}>Disable two-factor authentication</button>
-      {disable.error && <ErrorNote message={disable.error instanceof Error ? disable.error.message : 'Could not disable MFA'} />}
+      <button className="btn-secondary" disabled={!password || code.length !== 6 || disable.isPending} onClick={() => disable.mutate()}>{tr('settings.mfa.disable')}</button>
+      {disable.error && <ErrorNote message={disable.error instanceof Error ? disable.error.message : tr('settings.mfa.disableError')} />}
     </> : enrollment ? <>
       <div className="flex flex-wrap items-start gap-4">
         <div className="rounded bg-white p-2"><QRCodeSVG value={enrollment.otpauth_uri} size={176} /></div>
         <div className="min-w-0 flex-1 space-y-2 text-sm">
-          <p>Scan this QR code, or enter the secret manually:</p>
+          <p>{tr('settings.mfa.qrHelp')}</p>
           <code className="block break-all rounded bg-slate-100 p-2">{enrollment.secret}</code>
-          <p className="font-medium">Save these recovery codes now. They are shown only during setup.</p>
+          <p className="font-medium">{tr('settings.mfa.recoveryHelp')}</p>
           <pre className="grid grid-cols-2 gap-x-3 rounded bg-slate-100 p-2 text-xs">{enrollment.recovery_codes.join('\n')}</pre>
         </div>
       </div>
       <div className="flex gap-2">
-        <input className="input max-w-52" inputMode="numeric" autoComplete="one-time-code" placeholder="6-digit code" value={code} onChange={(e) => setCode(e.target.value)} />
-        <button className="btn-primary" disabled={code.length !== 6 || confirm.isPending} onClick={() => confirm.mutate()}>Confirm setup</button>
+        <input className="input max-w-52" inputMode="numeric" autoComplete="one-time-code" placeholder={tr('settings.mfa.sixDigitCode')} value={code} onChange={(e) => setCode(e.target.value)} />
+        <button className="btn-primary" disabled={code.length !== 6 || confirm.isPending} onClick={() => confirm.mutate()}>{tr('settings.mfa.confirm')}</button>
       </div>
-      {confirm.error && <ErrorNote message={confirm.error instanceof Error ? confirm.error.message : 'Could not enable MFA'} />}
+      {confirm.error && <ErrorNote message={confirm.error instanceof Error ? confirm.error.message : tr('settings.mfa.confirmError')} />}
     </> : <>
-      <button className="btn-primary" disabled={enroll.isPending} onClick={() => enroll.mutate()}>Set up two-factor authentication</button>
-      {enroll.error && <ErrorNote message={enroll.error instanceof Error ? enroll.error.message : 'Could not start MFA setup'} />}
+      <button className="btn-primary" disabled={enroll.isPending} onClick={() => enroll.mutate()}>{tr('settings.mfa.setup')}</button>
+      {enroll.error && <ErrorNote message={enroll.error instanceof Error ? enroll.error.message : tr('settings.mfa.setupError')} />}
     </>}
   </section>
 }
@@ -126,6 +128,7 @@ function TotpSection() {
 // ---------------------------------------------------------------------------
 
 function PasswordSection() {
+  const { t: tr } = useI18n()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
@@ -140,7 +143,7 @@ function PasswordSection() {
         method: 'POST',
         body: { current_password: current, new_password: next },
       })
-      setMsg('Password updated.')
+      setMsg(tr('settings.password.updated'))
       setCurrent('')
       setNext('')
     } catch (error) {
@@ -150,10 +153,10 @@ function PasswordSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-4 text-sm font-semibold text-slate-700">Account · change password</h2>
+      <h2 className="mb-4 text-sm font-semibold text-slate-700">{tr('settings.password.title')}</h2>
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <div className="min-w-[200px] flex-1">
-          <label className="label" htmlFor="cur-pass">Current password</label>
+          <label className="label" htmlFor="cur-pass">{tr('settings.mfa.currentPassword')}</label>
           <input
             id="cur-pass"
             type="password"
@@ -164,7 +167,7 @@ function PasswordSection() {
           />
         </div>
         <div className="min-w-[200px] flex-1">
-          <label className="label" htmlFor="new-pass">New password (min 8 chars)</label>
+          <label className="label" htmlFor="new-pass">{tr('settings.password.new')}</label>
           <input
             id="new-pass"
             type="password"
@@ -175,7 +178,7 @@ function PasswordSection() {
           />
         </div>
         <button className="btn-primary" disabled={!current || next.length < 8}>
-          Update
+          {tr('settings.password.update')}
         </button>
       </form>
       {msg && <p className="mt-2 text-sm text-emerald-600">{msg}</p>}
@@ -187,6 +190,7 @@ function PasswordSection() {
 // ---------------------------------------------------------------------------
 
 function ApiKeysSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const [creating, setCreating] = useState('')
   const [expiryDays, setExpiryDays] = useState<string>('') // '' = never
@@ -215,16 +219,15 @@ function ApiKeysSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">API keys</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.apiKeys.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Use with the <code className="rounded bg-slate-100 px-1 font-mono">X-API-Key</code> header
-        for automation (CLI, CI).
+        {tr('settings.apiKeys.help')} <code className="rounded bg-slate-100 px-1 font-mono">X-API-Key</code> {tr('settings.apiKeys.headerUse')}
       </p>
 
       <div className="mb-4 flex gap-2">
         <input
           className="input max-w-xs"
-          placeholder="key name, e.g. ci-pipeline"
+          placeholder={tr('settings.apiKeys.namePlaceholder')}
           value={creating}
           onChange={(e) => setCreating(e.target.value)}
         />
@@ -232,12 +235,12 @@ function ApiKeysSection() {
           className="input max-w-[10rem]"
           value={expiryDays}
           onChange={(e) => setExpiryDays(e.target.value)}
-          title="Key lifetime"
+          title={tr('settings.apiKeys.lifetime')}
         >
-          <option value="">Never expires</option>
-          <option value="30">Expires in 30 days</option>
-          <option value="90">Expires in 90 days</option>
-          <option value="365">Expires in 1 year</option>
+          <option value="">{tr('settings.apiKeys.never')}</option>
+          <option value="30">{tr('settings.apiKeys.days30')}</option>
+          <option value="90">{tr('settings.apiKeys.days90')}</option>
+          <option value="365">{tr('settings.apiKeys.year')}</option>
         </select>
         <button
           className="btn-secondary whitespace-nowrap"
@@ -249,14 +252,14 @@ function ApiKeysSection() {
             })
           }
         >
-          <Plus className="h-4 w-4" /> Create
+        <Plus className="h-4 w-4" /> {tr('settings.action.create')}
         </button>
       </div>
 
       {createdKey && (
         <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
           <div className="mb-1 flex items-center gap-2 text-sm font-medium text-emerald-800">
-            <KeyRound className="h-4 w-4" /> Copy this key now — it will not be shown again
+            <KeyRound className="h-4 w-4" /> {tr('settings.apiKeys.copyOnce')}
           </div>
           <div className="flex items-center gap-2">
             <code className="flex-1 truncate rounded bg-white px-2 py-1.5 font-mono text-xs text-emerald-900 ring-1 ring-emerald-200">
@@ -282,12 +285,12 @@ function ApiKeysSection() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-100">
-              <th className="th">Name</th>
-              <th className="th">Prefix</th>
-              <th className="th">Created</th>
-              <th className="th">Expires</th>
-              <th className="th">Last used</th>
-              <th className="th text-right">Actions</th>
+              <th className="th">{tr('settings.apiKeys.name')}</th>
+              <th className="th">{tr('settings.apiKeys.prefix')}</th>
+              <th className="th">{tr('settings.apiKeys.created')}</th>
+              <th className="th">{tr('settings.apiKeys.expires')}</th>
+              <th className="th">{tr('settings.apiKeys.lastUsed')}</th>
+              <th className="th text-right">{tr('settings.apiKeys.actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -298,13 +301,13 @@ function ApiKeysSection() {
                 <td className="td text-xs text-slate-500">{formatDate(k.created_at)}</td>
                 <td className="td text-xs text-slate-500">
                   {k.revoked_at
-                    ? 'revoked'
+                    ? tr('settings.apiKeys.revoked')
                     : k.expires_at
                       ? formatDate(k.expires_at)
-                      : 'never'}
+                      : tr('settings.apiKeys.neverUsed')}
                 </td>
                 <td className="td text-xs text-slate-500">
-                  {k.revoked_at ? 'revoked' : k.last_used_at ? relativeTime(k.last_used_at) : 'never'}
+                  {k.revoked_at ? tr('settings.apiKeys.revoked') : k.last_used_at ? relativeTime(k.last_used_at) : tr('settings.apiKeys.neverUsed')}
                 </td>
                 <td className="td text-right">
                   {!k.revoked_at && (
@@ -321,7 +324,7 @@ function ApiKeysSection() {
             {(data?.items ?? []).length === 0 && (
               <tr>
                 <td className="td text-center text-slate-400" colSpan={6}>
-                  No API keys yet.
+                  {tr('settings.apiKeys.empty')}
                 </td>
               </tr>
             )}
@@ -335,6 +338,7 @@ function ApiKeysSection() {
 // ---------------------------------------------------------------------------
 
 function AdminUsersSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { user: me } = useAuth()
   const [form, setForm] = useState({ email: '', name: '', password: '', role: 'scanner' as Role })
@@ -366,24 +370,24 @@ function AdminUsersSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-4 text-sm font-semibold text-slate-700">Administration · users</h2>
+      <h2 className="mb-4 text-sm font-semibold text-slate-700">{tr('settings.adminUsers.title')}</h2>
 
       <div className="mb-5 flex flex-wrap items-end gap-2">
         <input
           className="input max-w-[220px]"
-          placeholder="email"
+          placeholder={tr('settings.adminUsers.email')}
           value={form.email}
           onChange={(e) => setForm({ ...form, email: e.target.value })}
         />
         <input
           className="input max-w-[160px]"
-          placeholder="name"
+          placeholder={tr('settings.adminUsers.name')}
           value={form.name}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
         />
         <input
           className="input max-w-[180px]"
-          placeholder="password"
+          placeholder={tr('settings.authProfiles.password')}
           type="password"
           value={form.password}
           onChange={(e) => setForm({ ...form, password: e.target.value })}
@@ -393,16 +397,16 @@ function AdminUsersSection() {
           value={form.role}
           onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
         >
-          <option value="scanner">scanner</option>
-          <option value="viewer">viewer</option>
-          <option value="admin">admin</option>
+          <option value="scanner">{tr('settings.adminUsers.scanner')}</option>
+          <option value="viewer">{tr('settings.adminUsers.viewer')}</option>
+          <option value="admin">{tr('settings.adminUsers.admin')}</option>
         </select>
         <button
           className="btn-secondary whitespace-nowrap"
           disabled={!form.email || form.password.length < 8 || !form.name}
           onClick={() => createMut.mutate()}
         >
-          <Plus className="h-4 w-4" /> Add user
+          <Plus className="h-4 w-4" /> {tr('settings.action.addUser')}
         </button>
       </div>
       {err && <ErrorNote message={err} />}
@@ -413,12 +417,12 @@ function AdminUsersSection() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-100">
-              <th className="th">Email</th>
-              <th className="th">Name</th>
-              <th className="th">Role</th>
-              <th className="th">2FA</th>
-              <th className="th">Created</th>
-              <th className="th text-right">Actions</th>
+              <th className="th">{tr('settings.adminUsers.email')}</th>
+              <th className="th">{tr('settings.adminUsers.name')}</th>
+              <th className="th">{tr('settings.adminUsers.role')}</th>
+              <th className="th">{tr('settings.adminUsers.twoFactor')}</th>
+              <th className="th">{tr('settings.apiKeys.created')}</th>
+              <th className="th text-right">{tr('settings.apiKeys.actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -432,12 +436,12 @@ function AdminUsersSection() {
                     value={u.role}
                     onChange={(e) => roleMut.mutate({ id: u.id, role: e.target.value as Role })}
                   >
-                    <option value="admin">admin</option>
-                    <option value="scanner">scanner</option>
-                    <option value="viewer">viewer</option>
+                    <option value="admin">{tr('settings.adminUsers.admin')}</option>
+                    <option value="scanner">{tr('settings.adminUsers.scanner')}</option>
+                    <option value="viewer">{tr('settings.adminUsers.viewer')}</option>
                   </select>
                 </td>
-                <td className="td text-xs">{u.totp_enabled ? 'Enabled' : 'Off'}</td>
+                <td className="td text-xs">{u.totp_enabled ? tr('settings.adminUsers.enabled') : tr('settings.adminUsers.off')}</td>
                 <td className="td text-xs text-slate-500">{formatDate(u.created_at)}</td>
                 <td className="td text-right">
                   {u.id !== me?.id && (
@@ -461,6 +465,7 @@ function AdminUsersSection() {
 // ---------------------------------------------------------------------------
 
 function AdminPolicySection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { data: policy, isLoading } = useQuery({
     queryKey: ['network-policy'],
@@ -511,42 +516,41 @@ function AdminPolicySection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">Administration · security policy</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.adminPolicy.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Glob patterns (10.*.*.*) or CIDR (10.0.0.0/8). Deny wins over allow; empty allow = permit
-        all except denied. Plugin-level restrictions still apply on top.
+        {tr('settings.adminPolicy.description')}
       </p>
 
       <div className="grid gap-4 md:grid-cols-2">
         <div>
-          <label className="label" htmlFor="pol-allow">Allow list (one per line)</label>
+          <label className="label" htmlFor="pol-allow">{tr('settings.adminPolicy.allow')}</label>
           <textarea
             id="pol-allow"
             className="input min-h-[100px] font-mono text-xs"
             value={allow}
             onChange={(e) => setAllow(e.target.value)}
-            placeholder="127.0.0.1&#10;192.168.*.*"
+            placeholder={tr('settings.adminPolicy.allowExample')}
           />
         </div>
         <div>
-          <label className="label" htmlFor="pol-deny">Deny list (one per line)</label>
+          <label className="label" htmlFor="pol-deny">{tr('settings.adminPolicy.deny')}</label>
           <textarea
             id="pol-deny"
             className="input min-h-[100px] font-mono text-xs"
             value={deny}
             onChange={(e) => setDeny(e.target.value)}
-            placeholder="169.254.*.*"
+            placeholder={tr('settings.adminPolicy.denyExample')}
           />
         </div>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button className="btn-primary" onClick={() => saveMut.mutate()}>
-          <ShieldCheck className="h-4 w-4" /> Save policy
+          <ShieldCheck className="h-4 w-4" /> {tr('settings.action.savePolicy')}
         </button>
-        {saved && <span className="text-sm text-emerald-600">Saved ✓</span>}
+        {saved && <span className="text-sm text-emerald-600">{tr('settings.adminPolicy.saved')}</span>}
         <button className="btn-secondary" onClick={() => refreshMut.mutate()}>
-          <RefreshCw className="h-4 w-4" /> Re-check plugin binaries
+          <RefreshCw className="h-4 w-4" /> {tr('settings.action.refreshPlugins')}
         </button>
         <label className="flex items-center gap-2 text-sm text-slate-600">
           <input
@@ -561,27 +565,27 @@ function AdminPolicySection() {
               qc.invalidateQueries({ queryKey: ['require-consent'] })
             }}
           />
-          Require consent for every plugin
+          {tr('settings.adminPolicy.requireConsent')}
         </label>
       </div>
 
       {/* Audit log */}
       <div className="mt-6">
         <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-          Blocked target attempts (audit)
+          {tr('settings.adminPolicy.audit')}
         </h3>
         {(audit?.items ?? []).length === 0 ? (
-          <p className="text-sm text-slate-400">No blocked attempts recorded.</p>
+          <p className="text-sm text-slate-400">{tr('settings.adminPolicy.empty')}</p>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-slate-100">
             <table className="w-full">
               <thead className="bg-slate-50">
                 <tr>
-                  <th className="th">Time</th>
-                  <th className="th">User</th>
-                  <th className="th">Plugin</th>
-                  <th className="th">Target</th>
-                  <th className="th">Reason</th>
+                  <th className="th">{tr('settings.adminPolicy.time')}</th>
+                  <th className="th">{tr('settings.adminPolicy.user')}</th>
+                  <th className="th">{tr('settings.adminPolicy.plugin')}</th>
+                  <th className="th">{tr('settings.adminPolicy.target')}</th>
+                  <th className="th">{tr('settings.adminPolicy.reason')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -616,6 +620,7 @@ function parsePairs(text: string, sep: string): { name: string; value: string }[
 }
 
 function AuthProfilesSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { selected } = useWorkspace()
   const [name, setName] = useState('')
@@ -673,15 +678,15 @@ function AuthProfilesSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">Auth profiles</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.authProfiles.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Reusable cookies, headers, or form logins for authenticated web/API scans.
+        {tr('settings.authProfiles.description')}
       </p>
 
       <div className="mb-4 grid gap-2 md:grid-cols-2">
         <input
           className="input"
-          placeholder="profile name"
+          placeholder={tr('settings.authProfiles.name')}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
@@ -690,29 +695,29 @@ function AuthProfilesSection() {
           value={method}
           onChange={(e) => setMethod(e.target.value as AuthProfileMethod)}
         >
-          <option value="cookie">cookie</option>
-          <option value="header">header</option>
-          <option value="form">form login</option>
-          <option value="recorded">recorded steps</option>
+          <option value="cookie">{tr('settings.authProfiles.cookie')}</option>
+          <option value="header">{tr('settings.authProfiles.header')}</option>
+          <option value="form">{tr('settings.authProfiles.form')}</option>
+          <option value="recorded">{tr('settings.authProfiles.recorded')}</option>
         </select>
         {method === 'form' ? (
           <>
             <input
               className="input md:col-span-2"
-              placeholder="https://app.example/login"
+              placeholder={tr('settings.authProfiles.loginUrl')}
               value={loginUrl}
               onChange={(e) => setLoginUrl(e.target.value)}
             />
             <input
               className="input"
-              placeholder="username"
+              placeholder={tr('settings.authProfiles.username')}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
             <input
               className="input"
               type="password"
-              placeholder="password"
+              placeholder={tr('settings.authProfiles.password')}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -720,20 +725,18 @@ function AuthProfilesSection() {
         ) : (
           <textarea
             className="input min-h-[80px] font-mono text-xs md:col-span-2"
-            placeholder={
-              method === 'cookie'
-                ? 'session=abc\ncsrf=def'
-                : method === 'header'
-                  ? 'Authorization: Bearer …\nX-Api-Key: …'
-                  : 'https://app.example/step-1\nhttps://app.example/step-2'
-            }
+            placeholder={tr(method === 'cookie'
+              ? 'session=abc\ncsrf=def'
+              : method === 'header'
+                ? 'Authorization: Bearer …\nX-Api-Key: …'
+                : 'https://app.example/step-1\nhttps://app.example/step-2')}
             value={pairs}
             onChange={(e) => setPairs(e.target.value)}
           />
         )}
         <input
           className="input md:col-span-2"
-          placeholder="notes (optional)"
+          placeholder={tr('settings.authProfiles.notes')}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
         />
@@ -743,7 +746,7 @@ function AuthProfilesSection() {
         disabled={!name.trim() || createMut.isPending}
         onClick={() => createMut.mutate()}
       >
-        <Cookie className="h-4 w-4" /> Save profile
+        <Cookie className="h-4 w-4" /> {tr('settings.action.saveProfile')}
       </button>
       {err && <p className="mt-2 text-sm text-rose-600">{err}</p>}
 
@@ -753,10 +756,10 @@ function AuthProfilesSection() {
         <table className="mt-4 w-full">
           <thead>
             <tr className="border-b border-slate-100">
-              <th className="th">Name</th>
-              <th className="th">Method</th>
-              <th className="th">Created</th>
-              <th className="th text-right">Actions</th>
+              <th className="th">{tr('settings.authProfiles.name')}</th>
+              <th className="th">{tr('settings.authProfiles.method')}</th>
+              <th className="th">{tr('settings.apiKeys.created')}</th>
+              <th className="th text-right">{tr('settings.apiKeys.actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -778,7 +781,7 @@ function AuthProfilesSection() {
             {(data?.items ?? []).length === 0 && (
               <tr>
                 <td className="td text-center text-slate-400" colSpan={4}>
-                  No auth profiles yet.
+                  {tr('settings.authProfiles.empty')}
                 </td>
               </tr>
             )}
@@ -790,6 +793,7 @@ function AuthProfilesSection() {
 }
 
 function WordlistsSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { selected } = useWorkspace()
   const [name, setName] = useState('')
@@ -825,22 +829,22 @@ function WordlistsSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">Wordlists</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.wordlists.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Upload lists for directory brute-force, vhost, and password-audit plugins (max 16 MB).
+        {tr('settings.wordlists.description')}
       </p>
       <div className="mb-4 flex flex-wrap items-end gap-2">
         <input
           className="input max-w-[200px]"
-          placeholder="name"
+          placeholder={tr('settings.wordlists.name')}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
         <select className="input w-auto" value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="generic">generic</option>
-          <option value="dirs">dirs</option>
-          <option value="vhosts">vhosts</option>
-          <option value="passwords">passwords</option>
+          <option value="generic">{tr('settings.wordlists.generic')}</option>
+          <option value="dirs">{tr('settings.wordlists.dirs')}</option>
+          <option value="vhosts">{tr('settings.wordlists.vhosts')}</option>
+          <option value="passwords">{tr('settings.wordlists.passwords')}</option>
         </select>
         <input
           type="file"
@@ -853,7 +857,7 @@ function WordlistsSection() {
           disabled={!file || uploadMut.isPending}
           onClick={() => uploadMut.mutate()}
         >
-          <BookOpen className="h-4 w-4" /> Upload
+          <BookOpen className="h-4 w-4" /> {tr('settings.action.upload')}
         </button>
       </div>
       {err && <p className="mb-2 text-sm text-rose-600">{err}</p>}
@@ -863,11 +867,11 @@ function WordlistsSection() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-100">
-              <th className="th">Name</th>
-              <th className="th">Kind</th>
-              <th className="th">Words</th>
-              <th className="th">Source</th>
-              <th className="th text-right">Actions</th>
+              <th className="th">{tr('settings.wordlists.name')}</th>
+              <th className="th">{tr('settings.wordlists.kind')}</th>
+              <th className="th">{tr('settings.wordlists.words')}</th>
+              <th className="th">{tr('settings.wordlists.source')}</th>
+              <th className="th text-right">{tr('settings.apiKeys.actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -892,7 +896,7 @@ function WordlistsSection() {
             {(data?.items ?? []).length === 0 && (
               <tr>
                 <td className="td text-center text-slate-400" colSpan={5}>
-                  No wordlists yet.
+                  {tr('settings.wordlists.empty')}
                 </td>
               </tr>
             )}
@@ -904,6 +908,7 @@ function WordlistsSection() {
 }
 
 function NotificationsSection() {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { selected } = useWorkspace()
   const [name, setName] = useState('')
@@ -972,30 +977,29 @@ function NotificationsSection() {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">Notifications</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.notifications.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Fire a webhook or email when a scan finishes or a high+ finding lands. Loopback and
-        RFC1918 webhook URLs are rejected.
+        {tr('settings.notifications.description')}
       </p>
       <div className="mb-4 flex flex-wrap items-end gap-2">
         <input
           className="input max-w-[180px]"
-          placeholder="rule name"
+          placeholder={tr('settings.notifications.ruleName')}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
         <select className="input w-auto" value={trigger} onChange={(e) => setTrigger(e.target.value)}>
-          <option value="vuln_high">finding ≥ high</option>
-          <option value="scan_done">scan completed</option>
+          <option value="vuln_high">{tr('settings.notifications.high')}</option>
+          <option value="scan_done">{tr('settings.notifications.scanDone')}</option>
         </select>
         <select className="input w-auto" value={channel} onChange={(e) => setChannel(e.target.value)}>
-          <option value="webhook">webhook</option>
-          <option value="email">email</option>
+          <option value="webhook">{tr('settings.notifications.webhook')}</option>
+          <option value="email">{tr('settings.notifications.email')}</option>
         </select>
         {channel === 'email' ? (
           <input
             className="input max-w-[220px]"
-            placeholder="security@example.com"
+            placeholder={tr('settings.notifications.emailExample')}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -1003,13 +1007,13 @@ function NotificationsSection() {
           <>
             <input
               className="input min-w-[220px] flex-1"
-              placeholder="https://hooks.example.com/…"
+              placeholder={tr('settings.notifications.webhookExample')}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
             <input
               className="input max-w-[160px]"
-              placeholder="HMAC secret"
+              placeholder={tr('settings.notifications.secret')}
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
             />
@@ -1020,7 +1024,7 @@ function NotificationsSection() {
           disabled={!name.trim() || createMut.isPending}
           onClick={() => createMut.mutate()}
         >
-          <Bell className="h-4 w-4" /> Add rule
+          <Bell className="h-4 w-4" /> {tr('settings.action.addRule')}
         </button>
       </div>
       {err && <p className="mb-2 text-sm text-rose-600">{err}</p>}
@@ -1030,10 +1034,10 @@ function NotificationsSection() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-100">
-              <th className="th">Name</th>
-              <th className="th">Enabled</th>
-              <th className="th">Created</th>
-              <th className="th text-right">Actions</th>
+              <th className="th">{tr('settings.apiKeys.name')}</th>
+              <th className="th">{tr('settings.notifications.enabled')}</th>
+              <th className="th">{tr('settings.apiKeys.created')}</th>
+              <th className="th text-right">{tr('settings.apiKeys.actions')}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -1048,7 +1052,7 @@ function NotificationsSection() {
                       checked={r.enabled}
                       onChange={() => toggleMut.mutate(r)}
                     />
-                    {r.enabled ? 'on' : 'off'}
+                    {r.enabled ? tr('settings.notifications.on') : tr('settings.notifications.off')}
                   </label>
                 </td>
                 <td className="td text-xs text-slate-500">{formatDate(r.created_at)}</td>
@@ -1057,7 +1061,7 @@ function NotificationsSection() {
                     className="btn-ghost px-2 py-1 text-xs text-slate-500"
                     onClick={() => setLogId(r.id)}
                   >
-                    log
+                    {tr('settings.notifications.log')}
                   </button>
                   <button
                     className="btn-ghost px-2 py-1 text-xs text-slate-400 hover:text-rose-600"
@@ -1071,7 +1075,7 @@ function NotificationsSection() {
             {(data?.items ?? []).length === 0 && (
               <tr>
                 <td className="td text-center text-slate-400" colSpan={4}>
-                  No notification rules yet.
+                  {tr('settings.notifications.empty')}
                 </td>
               </tr>
             )}
@@ -1081,10 +1085,10 @@ function NotificationsSection() {
       {logId && (
         <div className="mt-4 rounded-lg border border-slate-100 bg-slate-50 p-3">
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-            Delivery log
+            {tr('settings.notifications.deliveryLog')}
           </div>
           {(log.data?.items ?? []).length === 0 ? (
-            <p className="text-sm text-slate-400">No deliveries yet.</p>
+            <p className="text-sm text-slate-400">{tr('settings.notifications.noDeliveries')}</p>
           ) : (
             <ul className="space-y-1 font-mono text-xs text-slate-600">
               {(log.data?.items ?? []).map((l) => (
@@ -1102,6 +1106,7 @@ function NotificationsSection() {
 }
 
 function BrandingSection({ canEdit }: { canEdit: boolean }) {
+  const { t: tr } = useI18n()
   const qc = useQueryClient()
   const { data, isLoading } = useQuery({
     queryKey: ['branding'],
@@ -1149,27 +1154,27 @@ function BrandingSection({ canEdit }: { canEdit: boolean }) {
 
   return (
     <section className="card p-6">
-      <h2 className="mb-1 text-sm font-semibold text-slate-700">Report branding</h2>
+      <h2 className="mb-1 text-sm font-semibold text-slate-700">{tr('settings.branding.title')}</h2>
       <p className="mb-4 text-xs text-slate-400">
-        Organization name, colors, and PNG logo applied to HTML/PDF reports. Admin-only edits.
+        {tr('settings.branding.description')}
       </p>
       <div className="grid gap-3 md:grid-cols-2">
         <input
           className="input"
-          placeholder="Organization"
+          placeholder={tr('settings.branding.organization')}
           value={org}
           disabled={!canEdit}
           onChange={(e) => setOrg(e.target.value)}
         />
         <input
           className="input"
-          placeholder="Footer"
+          placeholder={tr('settings.branding.footer')}
           value={footer}
           disabled={!canEdit}
           onChange={(e) => setFooter(e.target.value)}
         />
         <label className="flex items-center gap-2 text-sm text-slate-600">
-          Primary
+          {tr('settings.branding.primary')}
           <input
             type="color"
             className="h-8 w-12 cursor-pointer rounded border border-slate-200"
@@ -1180,7 +1185,7 @@ function BrandingSection({ canEdit }: { canEdit: boolean }) {
           <span className="font-mono text-xs">{primary.replace('#', '')}</span>
         </label>
         <label className="flex items-center gap-2 text-sm text-slate-600">
-          Accent
+          {tr('settings.branding.accent')}
           <input
             type="color"
             className="h-8 w-12 cursor-pointer rounded border border-slate-200"
@@ -1194,11 +1199,11 @@ function BrandingSection({ canEdit }: { canEdit: boolean }) {
       {canEdit && (
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button className="btn-primary" onClick={() => saveMut.mutate()}>
-            <Palette className="h-4 w-4" /> Save branding
+            <Palette className="h-4 w-4" /> {tr('settings.action.saveBranding')}
           </button>
-          {saved && <span className="text-sm text-emerald-600">Saved ✓</span>}
+          {saved && <span className="text-sm text-emerald-600">{tr('settings.adminPolicy.saved')}</span>}
           <label className="btn-secondary cursor-pointer text-xs">
-            Upload PNG logo
+            {tr('settings.action.uploadLogo')}
             <input
               type="file"
               accept="image/png"
@@ -1210,7 +1215,7 @@ function BrandingSection({ canEdit }: { canEdit: boolean }) {
             />
           </label>
           {data?.has_logo && (
-            <span className="text-xs text-slate-400">logo on file ({data.logo_size ?? 0} B)</span>
+            <span className="text-xs text-slate-400">{tr('settings.branding.logoOnFile')} ({data.logo_size ?? 0} B)</span>
           )}
         </div>
       )}

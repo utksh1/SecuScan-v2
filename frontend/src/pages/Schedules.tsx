@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Schedules: recurring scans with interval presets, live run-now, enable
 // toggles and last-run visibility (pentest-tools.com "schedule scans").
 
@@ -43,6 +44,7 @@ export function formatInterval(seconds: number): string {
 }
 
 export function SchedulesPage() {
+  const { t: tr } = useI18n()
   const { user } = useAuth()
   const { workspaces } = useWorkspace()
   const queryClient = useQueryClient()
@@ -86,14 +88,14 @@ export function SchedulesPage() {
     if (params.get('create') === '1') setCreating(true)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (schedulesQuery.isLoading) return <Spinner label="Loading schedules…" />
+  if (schedulesQuery.isLoading) return <Spinner label={tr('Loading schedules…')} />
   if (schedulesQuery.error)
     return (
       <ErrorNote
         message={
           schedulesQuery.error instanceof Error
             ? schedulesQuery.error.message
-            : 'Failed to load schedules'
+            : tr('Failed to load schedules')
         }
       />
     )
@@ -104,15 +106,14 @@ export function SchedulesPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-slate-800">Schedules</h2>
+          <h2 className="text-lg font-semibold text-slate-800">{tr("Schedules")}</h2>
           <p className="mt-0.5 text-sm text-slate-500">
-            Recurring scans launched automatically by the server; every run passes the
-            full admission pipeline (policy, consent, plugin availability).
+            {tr("Recurring scans launched automatically by the server; every run passes the full admission pipeline (policy, consent, plugin availability).")}
           </p>
         </div>
         {!isViewer && !creating && !editing && (
           <button className="btn-primary" onClick={() => setCreating(true)}>
-            <CalendarPlus className="h-4 w-4" /> New schedule
+            <CalendarPlus className="h-4 w-4" /> {tr("New schedule")}
           </button>
         )}
       </div>
@@ -137,12 +138,12 @@ export function SchedulesPage() {
         {schedules.length === 0 ? (
           <EmptyState
             icon={<CalendarClock className="h-8 w-8 text-slate-400" />}
-            title="No schedules"
+            title={tr("No schedules")}
             description="Create a schedule to run a scanner against a target automatically — daily port scans, weekly TLS checks, and so on."
             action={
               !isViewer ? (
                 <button className="btn-primary" onClick={() => setCreating(true)}>
-                  <CalendarPlus className="h-4 w-4" /> New schedule
+                  <CalendarPlus className="h-4 w-4" /> {tr("New schedule")}
                 </button>
               ) : undefined
             }
@@ -183,17 +184,18 @@ function SchedulesTable({
   onDelete: (s: Schedule) => void
   pendingRun: boolean
 }) {
+  const { t: tr } = useI18n()
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead>
           <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-400">
-            <th className="px-4 py-3 font-medium">Name</th>
-            <th className="px-4 py-3 font-medium">Scanner / target</th>
-            <th className="px-4 py-3 font-medium">Interval</th>
-            <th className="px-4 py-3 font-medium">Next run</th>
-            <th className="px-4 py-3 font-medium">Last run</th>
-            <th className="px-4 py-3 font-medium">Enabled</th>
+            <th className="px-4 py-3 font-medium">{tr("Name")}</th>
+            <th className="px-4 py-3 font-medium">{tr("Scanner / target")}</th>
+            <th className="px-4 py-3 font-medium">{tr("Interval")}</th>
+            <th className="px-4 py-3 font-medium">{tr("Next run")}</th>
+            <th className="px-4 py-3 font-medium">{tr("Last run")}</th>
+            <th className="px-4 py-3 font-medium">{tr("Enabled")}</th>
             {!isViewer && <th className="px-4 py-3" />}
           </tr>
         </thead>
@@ -207,7 +209,7 @@ function SchedulesTable({
                     className="mt-0.5 max-w-xs truncate text-xs text-rose-600"
                     title={s.last_error}
                   >
-                    last attempt rejected: {s.last_error}
+                    {tr("last attempt rejected:")} {s.last_error}
                   </div>
                 )}
               </td>
@@ -219,7 +221,7 @@ function SchedulesTable({
               </td>
               <td className="px-4 py-3 text-slate-600">{formatInterval(s.interval_seconds)}</td>
               <td className="px-4 py-3 text-slate-600">
-                {s.enabled ? formatDate(s.next_run_at) : <span className="text-slate-400">paused</span>}
+                {s.enabled ? formatDate(s.next_run_at) : <span className="text-slate-400">{tr("paused")}</span>}
               </td>
               <td className="px-4 py-3">
                 {s.last_run_at ? (
@@ -232,13 +234,13 @@ function SchedulesTable({
                           className="text-brand-600 hover:underline"
                           to={`/tasks/${s.last_task_id}`}
                         >
-                          task
+                          {tr("task")}
                         </Link>
                       </>
                     )}
                   </span>
                 ) : (
-                  <span className="text-slate-400">never</span>
+                  <span className="text-slate-400">{tr("never")}</span>
                 )}
               </td>
               <td className="px-4 py-3">
@@ -267,22 +269,22 @@ function SchedulesTable({
                   <div className="flex items-center justify-end gap-1">
                     <button
                       className="btn-ghost px-2 py-1 text-xs"
-                      title="Run now (does not affect the recurring cadence)"
+                      title={tr("Run now (does not affect the recurring cadence)")}
                       disabled={pendingRun}
                       onClick={() => onRun(s)}
                     >
-                      <Play className="h-3.5 w-3.5" /> Run now
+                      <Play className="h-3.5 w-3.5" /> {tr("Run now")}
                     </button>
                     <button
                       className="btn-ghost px-2 py-1 text-xs"
-                      title="Edit schedule"
+                      title={tr("Edit schedule")}
                       onClick={() => onEdit(s)}
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
                       className="btn-ghost px-2 py-1 text-xs text-rose-600 hover:text-rose-700"
-                      title="Delete schedule (past tasks are kept)"
+                      title={tr("Delete schedule (past tasks are kept)")}
                       onClick={() => onDelete(s)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -315,6 +317,7 @@ function ScheduleForm({
   defaultTarget?: string
   onDone: () => void
 }) {
+  const { t: tr } = useI18n()
   const pluginsQuery = useQuery({
     queryKey: ['plugins'],
     queryFn: () => request<{ items: Plugin[] }>('/plugins'),
@@ -445,15 +448,15 @@ function ScheduleForm({
     }
   }
 
-  if (pluginsQuery.isLoading) return <Spinner label="Loading scanners…" />
+  if (pluginsQuery.isLoading) return <Spinner label={tr('Loading scanners…')} />
 
   return (
     <div className="card p-5">
       <div className="mb-4 flex items-center justify-between">
         <div className="text-sm font-semibold text-slate-700">
-                          {schedule ? `Edit “${schedule.name}”` : 'New schedule'}
+                          {schedule ? `${tr('Edit schedule')}: “${schedule.name}”` : tr('New schedule')}
         </div>
-        <button className="btn-ghost px-2" onClick={onDone} aria-label="Close form">
+        <button className="btn-ghost px-2" onClick={onDone} aria-label={tr("Close form")}>
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -461,19 +464,19 @@ function ScheduleForm({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <label className="label" htmlFor="sched-name">
-            Name <span className="text-rose-500">*</span>
+            {tr("Name")} <span className="text-rose-500">*</span>
           </label>
           <input
             id="sched-name"
             className="input"
-            placeholder="Daily port sweep"
+            placeholder={tr("Daily port sweep")}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
         </div>
         <div>
           <label className="label" htmlFor="sched-plugin">
-            Scanner <span className="text-rose-500">*</span>
+            {tr("Scanner")} <span className="text-rose-500">*</span>
           </label>
           <select
             id="sched-plugin"
@@ -482,7 +485,7 @@ function ScheduleForm({
             disabled={!!schedule}
             onChange={(e) => setSelectedId(e.target.value)}
           >
-            <option value="">Select a scanner…</option>
+            <option value="">{tr("Select a scanner…")}</option>
             {startable.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.category})
@@ -491,13 +494,13 @@ function ScheduleForm({
           </select>
           {schedule && (
             <p className="mt-1 text-xs text-slate-400">
-              The scanner of an existing schedule cannot be changed.
+              {tr("The scanner of an existing schedule cannot be changed.")}
             </p>
           )}
         </div>
         <div>
           <label className="label" htmlFor="sched-frequency">
-            Cadence
+            {tr("Cadence")}
           </label>
           <select
             id="sched-frequency"
@@ -505,13 +508,13 @@ function ScheduleForm({
             value={frequency}
             onChange={(e) => setFrequency(e.target.value)}
           >
-            <option value="">Custom interval (below)</option>
-            <option value="hourly">Hourly</option>
-            <option value="daily">Daily</option>
-            <option value="weekly">Weekly</option>
-            <option value="monthly">Monthly</option>
-            <option value="quarterly">Quarterly</option>
-            <option value="once">Once (then disabled)</option>
+            <option value="">{tr("Custom interval (below)")}</option>
+            <option value="hourly">{tr("Hourly")}</option>
+            <option value="daily">{tr("Daily")}</option>
+            <option value="weekly">{tr("Weekly")}</option>
+            <option value="monthly">{tr("Monthly")}</option>
+            <option value="quarterly">{tr("Quarterly")}</option>
+            <option value="once">{tr("Once (then disabled)")}</option>
           </select>
           {frequency !== '' && (
             <div className="mt-2 grid grid-cols-2 gap-2">
@@ -520,27 +523,26 @@ function ScheduleForm({
                 type="time"
                 value={anchorTime}
                 onChange={(e) => setAnchorTime(e.target.value)}
-                aria-label="Anchor time"
+                aria-label={tr("Anchor time")}
               />
               <input
                 className="input"
                 value={tz}
                 onChange={(e) => setTz(e.target.value)}
-                aria-label="Timezone (IANA)"
-                placeholder="UTC"
+                aria-label={tr("Timezone (IANA)")}
+                placeholder={tr("UTC")}
               />
             </div>
           )}
           {frequency !== '' && (
             <p className="mt-1 text-xs text-slate-400">
-              Runs at {anchorTime} ({tz}) with the chosen cadence. Monthly runs
-              clamp to the month&apos;s last day.
+              {tr("Runs at")} {anchorTime} ({tz}{tr(") with the chosen cadence. Monthly runs clamp to the month&apos;s last day.")}
             </p>
           )}
         </div>
         <div>
           <label className="label" htmlFor="sched-interval">
-            Interval {frequency === '' && <span className="text-rose-500">*</span>}
+            {tr("Interval")} {frequency === '' && <span className="text-rose-500">*</span>}
           </label>
           <select
             id="sched-interval"
@@ -556,26 +558,26 @@ function ScheduleForm({
                 {p.label}
               </option>
             ))}
-            <option value="custom">custom…</option>
+            <option value="custom">{tr("custom…")}</option>
           </select>
           {isCustom && (
             <input
               className="input mt-2"
               type="number"
               min={5}
-              aria-label="Custom interval in minutes"
-              placeholder="minutes (min 5)"
+              aria-label={tr("Custom interval in minutes")}
+              placeholder={tr("minutes (min 5)")}
               value={customMinutes}
               onChange={(e) => setCustomMinutes(e.target.value)}
             />
           )}
           <p className="mt-1 text-xs text-slate-400">
-            Minimum 5 minutes. Missed occurrences are skipped, not replayed.
+            {tr("Minimum 5 minutes. Missed occurrences are skipped, not replayed.")}
           </p>
         </div>
         <div>
           <label className="label" htmlFor="sched-workspace">
-            Workspace
+            {tr("Workspace")}
           </label>
           <select
             id="sched-workspace"
@@ -583,7 +585,7 @@ function ScheduleForm({
             value={workspaceId}
             onChange={(e) => setWorkspaceId(e.target.value)}
           >
-            <option value="">Personal (no workspace)</option>
+            <option value="">{tr("Personal (no workspace)")}</option>
             {workspaces.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name}
@@ -596,7 +598,7 @@ function ScheduleForm({
       {plugin && (
         <div className="mt-4">
           <div className="mb-2 flex items-center justify-between">
-            <div className="text-sm font-semibold text-slate-700">Scanner inputs</div>
+            <div className="text-sm font-semibold text-slate-700">{tr("Scanner inputs")}</div>
             <SafetyBadge level={plugin.safety.level} />
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -622,12 +624,10 @@ function ScheduleForm({
           />
           <span className="text-sm text-slate-600">
             <span className="flex items-center gap-1.5 font-medium text-slate-700">
-              <ShieldAlert className="h-4 w-4 text-amber-600" /> I am authorized to scan this
-              target on a recurring basis
+              <ShieldAlert className="h-4 w-4 text-amber-600" /> {tr("I am authorized to scan this target on a recurring basis")}
             </span>
             <span className="mt-1 block text-xs text-slate-500">
-              {plugin.safety.consent_message ??
-                'Only schedule scans of systems you own or are explicitly permitted to assess.'}
+              {plugin.safety.consent_message ?? tr('Only schedule scans of systems you own or are explicitly permitted to assess.')}
             </span>
           </span>
         </label>
@@ -641,11 +641,11 @@ function ScheduleForm({
 
       <div className="mt-5 flex items-center justify-end gap-3">
         <button className="btn-secondary" onClick={onDone} disabled={busy}>
-          Cancel
+          {tr("Cancel")}
         </button>
         <button className="btn-primary" onClick={submit} disabled={!canSubmit}>
           <CalendarPlus className="h-4 w-4" />
-          {busy ? 'Saving…' : schedule ? 'Save changes' : 'Create schedule'}
+          {busy ? tr('Saving…') : schedule ? tr('Save changes') : tr('Create schedule')}
         </button>
       </div>
     </div>

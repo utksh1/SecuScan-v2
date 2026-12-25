@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -76,6 +77,7 @@ function valuesFor(asset: Asset, groupBy: GroupBy): string[] {
 }
 
 export function AttackSurfacePage() {
+  const { t: tr } = useI18n()
   const { selected } = useWorkspace()
   const { user } = useAuth()
   const qc = useQueryClient()
@@ -104,8 +106,8 @@ export function AttackSurfacePage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['attack-surface'] }),
   })
 
-  if (list.isLoading) return <Spinner label="Loading attack surface…" />
-  if (list.error) return <ErrorNote message={list.error instanceof Error ? list.error.message : 'Failed'} />
+  if (list.isLoading) return <Spinner label={tr('Loading attack surface…')} />
+  if (list.error) return <ErrorNote message={list.error instanceof Error ? list.error.message : tr('Failed')} />
 
   const items = list.data?.items ?? []
   const groups = new Map<string, Asset[]>()
@@ -119,41 +121,41 @@ export function AttackSurfacePage() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-lg font-semibold text-slate-800">Attack surface</h2>
+        <h2 className="text-lg font-semibold text-slate-800">{tr("Attack surface")}</h2>
         <p className="mt-0.5 text-sm text-slate-500">
-          Assets aggregated from completed scans. {summary.data?.assets ?? items.length} recorded.
+          {tr("Assets aggregated from completed scans.")} {summary.data?.assets ?? items.length} {tr("recorded.")}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="text-sm text-slate-600" htmlFor="attack-surface-group">Group by</label>
+        <label className="text-sm text-slate-600" htmlFor="attack-surface-group">{tr("Group by")}</label>
         <select id="attack-surface-group" className="input w-auto" value={groupBy} onChange={(event) => setGroupBy(event.target.value as GroupBy)}>
-          <option value="asset">Asset</option>
-          <option value="hostname">Hostname</option>
-          <option value="ip">IP address</option>
-          <option value="port">Port</option>
-          <option value="protocol">Protocol</option>
-          <option value="service">Service</option>
-          <option value="technology">Technology</option>
+          <option value="asset">{tr("Asset")}</option>
+          <option value="hostname">{tr("Hostname")}</option>
+          <option value="ip">{tr("IP address")}</option>
+          <option value="port">{tr("Port")}</option>
+          <option value="protocol">{tr("Protocol")}</option>
+          <option value="service">{tr("Service")}</option>
+          <option value="technology">{tr("Technology")}</option>
         </select>
-        <button className="btn-secondary ml-auto" onClick={() => exportCsv(items)} disabled={items.length === 0}>Export CSV</button>
+        <button className="btn-secondary ml-auto" onClick={() => exportCsv(items)} disabled={items.length === 0}>{tr("Export CSV")}</button>
       </div>
       <div className="card overflow-hidden">
         {items.length === 0 ? (
           <EmptyState
             icon={<Globe className="h-8 w-8 text-slate-400" />}
-            title="No assets yet"
+            title={tr("No assets yet")}
             description="Run a port scan, website scan, or HTTP recon. Findings with host/IP/URL metadata land here."
           />
         ) : (
           <table className="w-full text-sm">
             <thead>
               <tr>
-                <th className="th">Key</th>
-                <th className="th">Host / IP</th>
-                <th className="th">URL</th>
-                <th className="th">Ports / services / technologies</th>
-                <th className="th">Source scans</th>
-                <th className="th">Last seen</th>
+                <th className="th">{tr("Key")}</th>
+                <th className="th">{tr("Host / IP")}</th>
+                <th className="th">{tr("URL")}</th>
+                <th className="th">{tr("Ports / services / technologies")}</th>
+                <th className="th">{tr("Source scans")}</th>
+                <th className="th">{tr("Last seen")}</th>
                 {canMutate && <th className="th" />}
               </tr>
             </thead>
@@ -175,7 +177,7 @@ export function AttackSurfacePage() {
                   <td className="td text-xs text-slate-500">{a.last_seen_at ? formatDate(a.last_seen_at) : '—'}</td>
                   {canMutate && (
                     <td className="td">
-                      <button className="btn-ghost p-1" onClick={() => del.mutate(a.id)} title="Remove">
+                      <button className="btn-ghost p-1" onClick={() => del.mutate(a.id)} title={tr("Remove")}>
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </td>

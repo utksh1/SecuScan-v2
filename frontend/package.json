@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "i18n:check": "node scripts/check-i18n.mjs",
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {

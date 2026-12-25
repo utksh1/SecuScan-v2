@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -54,6 +55,7 @@ interface ScanDiff {
 }
 
 export function TaskDetailPage() {
+  const { t: tr } = useI18n()
   const { id = '' } = useParams()
   const qc = useQueryClient()
   const { user } = useAuth()
@@ -134,9 +136,9 @@ export function TaskDetailPage() {
     await downloadFile(`/tasks/${id}/report/${format}`, `secuscan-report-${id.slice(0, 8)}.${format}`)
   }
 
-  if (isLoading) return <Spinner label="Loading task…" />
+  if (isLoading) return <Spinner label={tr('Loading task…')} />
   if (error || !task)
-    return <ErrorNote message={error instanceof Error ? error.message : 'Task not found'} />
+    return <ErrorNote message={error instanceof Error ? error.message : tr('Task not found')} />
 
   const active = task.status === 'running' || task.status === 'queued'
   const canCancel = active && (user?.role === 'admin' || user?.role === 'scanner')
@@ -155,18 +157,18 @@ export function TaskDetailPage() {
                   to="/workflows"
                   className="chip bg-violet-50 text-violet-600 hover:bg-violet-100"
                 >
-                  workflow task
+                  {tr("workflow task")}
                 </Link>
               )}
             </div>
             <div className="mt-1.5 space-x-4 text-sm text-slate-500">
               <span>
-                Target: <code className="font-mono text-slate-700">{task.target ?? '—'}</code>
+                {tr("Target:")} <code className="font-mono text-slate-700">{task.target ?? '—'}</code>
               </span>
-              <span>Created {formatDate(task.created_at)}</span>
+              <span>{tr("Created")} {formatDate(task.created_at)}</span>
               {!active && (
                 <span>
-                  Duration {formatDuration(task.stats?.duration_ms)}
+                  {tr("Duration")} {formatDuration(task.stats?.duration_ms)}
                   {task.exit_code != null && ` · exit ${task.exit_code}`}
                 </span>
               )}
@@ -181,12 +183,12 @@ export function TaskDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             {canCancel && (
               <button className="btn-danger" onClick={cancel}>
-                <Ban className="h-4 w-4" /> Cancel
+                <Ban className="h-4 w-4" /> {tr("Cancel")}
               </button>
             )}
             {!active && (user?.role === 'admin' || user?.role === 'scanner') && (
               <button className="btn-secondary" onClick={retry}>
-                <RotateCcw className="h-4 w-4" /> Replay
+                <RotateCcw className="h-4 w-4" /> {tr("Replay")}
               </button>
             )}
             {/* v3.1.3 -- one-click jump to the scan-diff view (auto-selects
@@ -195,14 +197,14 @@ export function TaskDetailPage() {
               <button
                 className="btn-secondary"
                 onClick={() => setTab('diff')}
-                title="Compare this run's findings to the previous run of the same plugin + target"
+                title={tr("Compare this run's findings to the previous run of the same plugin + target")}
               >
-                <History className="h-4 w-4" /> Compare to previous run
+                <History className="h-4 w-4" /> {tr("Compare to previous run")}
               </button>
             )}
             <div className="group relative">
               <button className="btn-secondary">
-                <Download className="h-4 w-4" /> Report
+                <Download className="h-4 w-4" /> {tr("Report")}
               </button>
               <div className="invisible absolute right-0 z-10 mt-1 w-36 rounded-lg border border-slate-200 bg-white py-1 opacity-0 shadow-lg transition-all group-hover:visible group-hover:opacity-100">
                 {['md', 'html', 'csv', 'sarif', 'json', 'pdf', 'docx', 'xlsx'].map((f) => (
@@ -222,11 +224,11 @@ export function TaskDetailPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <Stat label="Findings" value={task.stats?.findings ?? findings?.items.length ?? 0} />
-        <Stat label="Duration" value={formatDuration(task.stats?.duration_ms)} />
-        <Stat label="Exit code" value={task.exit_code ?? '—'} />
+        <Stat label={tr("Findings")} value={task.stats?.findings ?? findings?.items.length ?? 0} />
+        <Stat label={tr("Duration")} value={formatDuration(task.stats?.duration_ms)} />
+        <Stat label={tr('Exit code')} value={task.exit_code ?? '—'} />
         <Stat
-          label="Tool warnings"
+          label={tr('Tool warnings')}
           value={task.stats?.tool_exit_nonzero ? 'non-zero exit' : 'none'}
         />
       </div>
@@ -234,25 +236,25 @@ export function TaskDetailPage() {
       {/* Tabs */}
       <div className="flex gap-1 border-b border-slate-200">
         <TabButton active={tab === 'console'} onClick={() => setTab('console')} icon={<Terminal className="h-4 w-4" />}>
-          Console {events.length > 0 && <span className="text-xs text-slate-400">({events.length})</span>}
+          {tr("Console")} {events.length > 0 && <span className="text-xs text-slate-400">({events.length})</span>}
         </TabButton>
         <TabButton
           active={tab === 'findings'}
           onClick={() => setTab('findings')}
           icon={<ShieldAlert className="h-4 w-4" />}
         >
-          Findings {findings && <span className="text-xs text-slate-400">({findings.items.length})</span>}
+          {tr("Findings")} {findings && <span className="text-xs text-slate-400">({findings.items.length})</span>}
         </TabButton>
         {task.status === 'completed' && (
           <TabButton active={tab === 'diff'} onClick={() => setTab('diff')} icon={<GitCompareArrows className="h-4 w-4" />}>
-            Diff vs previous run
+            {tr("Diff vs previous run")}
           </TabButton>
         )}
         <TabButton active={tab === 'output'} onClick={() => setTab('output')} icon={<FileText className="h-4 w-4" />}>
-          Raw output
+          {tr("Raw output")}
         </TabButton>
         <TabButton active={tab === 'reports'} onClick={() => setTab('reports')} icon={<Download className="h-4 w-4" />}>
-          Reports
+          {tr("Reports")}
         </TabButton>
       </div>
 
@@ -261,7 +263,7 @@ export function TaskDetailPage() {
         <div className="card overflow-hidden">
           {streamError && (
             <div className="border-b border-slate-800 bg-slate-900 px-4 py-2 font-mono text-xs text-amber-400">
-              live stream error: {streamError}
+              {tr("live stream error:")} {streamError}
             </div>
           )}
           <div
@@ -271,7 +273,7 @@ export function TaskDetailPage() {
           >
             {events.length === 0 && !active && (
               <div className="text-slate-500">
-                No live events recorded (task already finished when the page opened).
+                {tr("No live events recorded (task already finished when the page opened).")}
               </div>
             )}
             {events.map((e, i) => (
@@ -289,7 +291,7 @@ export function TaskDetailPage() {
         <div className="space-y-2">
           {(findings?.items ?? []).length === 0 ? (
             <div className="card p-8 text-center text-sm text-slate-400">
-              No findings produced by this task.
+              {tr("No findings produced by this task.")}
             </div>
           ) : (
             (findings?.items ?? []).map((f) => <FindingRow key={f.id} finding={f} />)
@@ -304,11 +306,11 @@ export function TaskDetailPage() {
       {tab === 'output' && (
         <div className="card overflow-hidden">
           <pre className="console-scroll max-h-[560px] overflow-auto bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700">
-            {output?.output || '(no output captured)'}
+            {output?.output || tr('(no output captured)')}
           </pre>
           {output?.truncated && (
             <div className="border-t border-slate-200 bg-amber-50 px-4 py-2 text-xs text-amber-700">
-              Output was truncated at the capture limit.
+              {tr("Output was truncated at the capture limit.")}
             </div>
           )}
         </div>
@@ -402,6 +404,7 @@ function ConsoleLine({ evt }: { evt: TaskStreamEvent }) {
 }
 
 export function FindingRow({ finding: f }: { finding: Finding }) {
+  const { t: tr } = useI18n()
   const [open, setOpen] = useState(false)
   return (
     <div className="card overflow-hidden">
@@ -423,7 +426,7 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
           {f.description && (
             <div>
               <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Description
+                {tr("Description")}
               </div>
               <p className="text-slate-600">{f.description}</p>
             </div>
@@ -431,7 +434,7 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
           {f.proof && (
             <div>
               <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Evidence
+                {tr("Evidence")}
               </div>
               <pre className="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-slate-200">
                 {f.proof}
@@ -441,13 +444,13 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
           <EvidenceViewer findingId={f.id} enabled={open} />
           {f.url && (
             <div className="text-xs text-slate-500">
-              URL: <span className="font-mono">{f.url}</span>
+              {tr("URL:")} <span className="font-mono">{f.url}</span>
             </div>
           )}
           {f.remediation && (
             <div>
               <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Remediation
+                {tr("Remediation")}
               </div>
               <p className="text-slate-600">{f.remediation}</p>
             </div>
@@ -502,7 +505,8 @@ function DiffPanel({
   isLoading: boolean
   error: unknown
 }) {
-  if (isLoading) return <Spinner label="Computing diff…" />
+  const { t: tr } = useI18n()
+  if (isLoading) return <Spinner label={tr('Computing diff…')} />
 
   if (error) {
     // 404 = no baseline run exists yet; anything else is unexpected.
@@ -511,8 +515,7 @@ function DiffPanel({
       <div className="card p-8 text-center text-sm text-slate-400">
         {/no earlier completed run/i.test(message) ? (
           <>
-            No earlier completed run of this scanner against the same target — run it again to
-            start tracking changes between runs.
+            {tr("No earlier completed run of this scanner against the same target — run it again to start tracking changes between runs.")}
           </>
         ) : (
           message
@@ -529,13 +532,13 @@ function DiffPanel({
       {/* Baseline header */}
       <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="text-sm text-slate-600">
-          Compared against{' '}
+          {tr("Compared against")}{' '}
           <Link to={`/tasks/${diff.baseline.id}`} className="font-medium text-brand-600 hover:underline">
-            run from {formatDate(diff.baseline.created_at)}
+            {tr("run from")} {formatDate(diff.baseline.created_at)}
           </Link>
           {diff.auto_baseline ? (
             <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
-              auto-selected
+              {tr("auto-selected")}
             </span>
           ) : null}
         </div>
@@ -558,7 +561,7 @@ function DiffPanel({
       {/* Items */}
       {diff.items.length === 0 ? (
         <div className="card p-8 text-center text-sm text-slate-400">
-          Both runs produced no findings — nothing to compare.
+          {tr("Both runs produced no findings — nothing to compare.")}
         </div>
       ) : (
         <div className="space-y-2">
@@ -577,17 +580,17 @@ function DiffPanel({
                       {meta.label}
                     </span>
                     <span className="text-sm font-medium text-slate-800">
-                      {finding?.title ?? '(untitled)'}
+                      {finding?.title ?? tr('(untitled)')}
                     </span>
                     <SeverityBadge severity={(item.finding ?? item.previous_finding)!.severity} />
                     {item.status === 'regressed' && item.previous_severity && (
                       <span className="text-xs text-slate-400">
-                        was <SeverityBadge severity={item.previous_severity} />
+                        {tr("was")} <SeverityBadge severity={item.previous_severity} />
                       </span>
                     )}
                     {item.status === 'improved' && item.previous_severity && (
                       <span className="text-xs text-slate-400">
-                        was <SeverityBadge severity={item.previous_severity} />
+                        {tr("was")} <SeverityBadge severity={item.previous_severity} />
                       </span>
                     )}
                   </div>
@@ -595,11 +598,11 @@ function DiffPanel({
                     {finding?.category}
                     {item.status === 'fixed' && (
                       <span className="ml-2 text-slate-400">
-                        present in the baseline run, absent now
+                        {tr("present in the baseline run, absent now")}
                       </span>
                     )}
                     {item.status === 'new' && (
-                      <span className="ml-2 text-slate-400">not present in the baseline run</span>
+                      <span className="ml-2 text-slate-400">{tr("not present in the baseline run")}</span>
                     )}
                   </div>
                 </div>

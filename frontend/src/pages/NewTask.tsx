@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
@@ -94,6 +95,7 @@ function presetLabel(name: string, meta?: { label?: string }) {
 }
 
 export function NewTaskPage() {
+  const { t: tr } = useI18n()
   const [params] = useSearchParams()
   const { current, workspaces, select } = useWorkspace()
   const [useWorkspaceScope, setUseWorkspaceScope] = useState(false)
@@ -290,11 +292,11 @@ export function NewTaskPage() {
   const needsConsent = !!plugin?.safety.requires_consent
   const canStart = !!plugin && !isViewer && (!needsConsent || consent) && !busy
 
-  if (isLoading) return <Spinner label="Loading scanners…" />
+  if (isLoading) return <Spinner label={tr('Loading scanners…')} />
   if (plugins.length === 0)
     return (
       <EmptyState
-        title="No scanners installed"
+        title={tr("No scanners installed")}
         description="Add plugin manifests to the plugins/ directory and restart the server."
       />
     )
@@ -302,22 +304,22 @@ export function NewTaskPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <div className="flex items-center gap-3">
-        <Link to="/scanners" className="btn-ghost -ml-2 px-2" title="Back to scanners">
+        <Link to="/scanners" className="btn-ghost -ml-2 px-2" title={tr("Back to scanners")}>
           <ArrowLeft className="h-4 w-4" />
         </Link>
-        <h2 className="text-lg font-semibold text-slate-800">New scan task</h2>
+        <h2 className="text-lg font-semibold text-slate-800">{tr("New scan task")}</h2>
       </div>
 
       {/* Step 1: pick plugin */}
       <div className="card p-5">
-        <div className="mb-2 text-sm font-semibold text-slate-700">1 · Choose a scanner</div>
+        <div className="mb-2 text-sm font-semibold text-slate-700">{tr("1 · Choose a scanner")}</div>
         <select
           className="input"
           value={selectedId}
           onChange={(e) => setSelectedId(e.target.value)}
-          aria-label="Scanner"
+          aria-label={tr("Scanner")}
         >
-          <option value="">Select a scanner…</option>
+          <option value="">{tr("Select a scanner…")}</option>
           {categoryGroups.map(([cat, list]) => (
             <optgroup key={cat} label={categoryMeta(cat).label}>
               {list.map((p) => (
@@ -330,7 +332,7 @@ export function NewTaskPage() {
         </select>
         {selectedId && !plugin && (
           <p className="mt-2 text-xs text-amber-600">
-            This scanner is unavailable or disabled — pick another one.
+            {tr("This scanner is unavailable or disabled — pick another one.")}
           </p>
         )}
 
@@ -340,13 +342,13 @@ export function NewTaskPage() {
         {categoryGroups.length > 0 && (
           <div
             role="group"
-            aria-label="Browse scanners by category"
+            aria-label={tr("Browse scanners by category")}
             className="mt-4"
           >
             <div className="mb-2 flex items-center justify-between">
-              <span className="label mb-0">Browse by category</span>
+              <span className="label mb-0">{tr("Browse by category")}</span>
               <span className="text-[11px] text-slate-400">
-                click a profile chip to jump straight in
+                {tr("click a profile chip to jump straight in")}
               </span>
             </div>
             <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
@@ -416,9 +418,9 @@ export function NewTaskPage() {
                             ) : (
                               <span
                                 className="shrink-0 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-slate-200"
-                                title="This scanner has no scan profiles — configure it manually"
+                                title={tr("This scanner has no scan profiles — configure it manually")}
                               >
-                                manual
+                                {tr("manual")}
                               </span>
                             )}
                           </div>
@@ -437,11 +439,11 @@ export function NewTaskPage() {
         <>
           {/* Step 1.5: workspace + registered target quick-pick */}
           <div className="card p-5">
-            <div className="mb-2 text-sm font-semibold text-slate-700">Workspace</div>
+            <div className="mb-2 text-sm font-semibold text-slate-700">{tr("Workspace")}</div>
             <div className="flex flex-wrap items-center gap-3">
               <select
                 className="input max-w-xs"
-                aria-label="Workspace"
+                aria-label={tr("Workspace")}
                 value={useWorkspaceScope && current ? current.id : ''}
                 onChange={(e) => {
                   const id = e.target.value
@@ -453,7 +455,7 @@ export function NewTaskPage() {
                   }
                 }}
               >
-                <option value="">Personal (no workspace)</option>
+                <option value="">{tr("Personal (no workspace)")}</option>
                 {workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
@@ -463,18 +465,18 @@ export function NewTaskPage() {
               {registeredTargets.length > 0 && (
                 <div className="flex min-w-[220px] flex-1 items-center gap-2">
                   <label className="whitespace-nowrap text-xs font-medium text-slate-600">
-                    Registered targets
+                    {tr("Registered targets")}
                   </label>
                   <select
                     className="input"
-                    aria-label="Registered targets"
+                    aria-label={tr("Registered targets")}
                     value=""
                     onChange={(e) => {
                       if (e.target.value)
                         setValues((prev) => ({ ...prev, target: e.target.value }))
                     }}
                   >
-                    <option value="">Pick a target…</option>
+                    <option value="">{tr("Pick a target…")}</option>
                     {registeredTargets.map((t) => (
                       <option key={t.id} value={t.name}>
                         {t.name}
@@ -485,22 +487,21 @@ export function NewTaskPage() {
               )}
             </div>
             <p className="mt-2 text-xs text-slate-400">
-              Tasks filed under a workspace are grouped with its targets in Tasks, Findings and
-              the dashboard.
+              {tr("Tasks filed under a workspace are grouped with its targets in Tasks, Findings and the dashboard.")}
             </p>
           </div>
 
           {/* Step 2: inputs */}
           <div className="card p-5">
             <div className="mb-1 flex items-center justify-between">
-              <div className="text-sm font-semibold text-slate-700">2 · Configure</div>
+              <div className="text-sm font-semibold text-slate-700">{tr("2 · Configure")}</div>
               <SafetyBadge level={plugin.safety.level} />
             </div>
             <p className="mb-4 text-xs text-slate-400">{plugin.description}</p>
 
             {Object.keys(plugin.presets).length > 0 && (
-              <div className="mb-4" role="group" aria-label="Scan profile">
-                <div className="label">Scan profile</div>
+              <div className="mb-4" role="group" aria-label={tr("Scan profile")}>
+                <div className="label">{tr("Scan profile")}</div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {Object.entries(plugin.presets).map(([name, values]) => {
                     const meta = plugin.preset_meta?.[name]
@@ -555,7 +556,7 @@ export function NewTaskPage() {
                           {eta && (
                             <span
                               className="mt-1 inline-flex items-center gap-1 text-[10px] text-slate-400"
-                              title="Ballpark estimate derived from the profile's depth badge"
+                              title={tr("Ballpark estimate derived from the profile's depth badge")}
                             >
                               <Clock className="h-3 w-3" /> {eta}
                             </span>
@@ -564,7 +565,7 @@ export function NewTaskPage() {
                             {Object.entries(values)
                               .filter(([k]) => k !== 'target')
                               .map(([k, v]) => `${k}=${String(v)}`)
-                              .join('  ') || 'default values'}
+                              .join('  ') || tr('default values')}
                           </span>
                         </span>
                       </button>
@@ -585,9 +586,9 @@ export function NewTaskPage() {
                       <SlidersHorizontal className="h-4 w-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="text-sm font-semibold text-slate-800">Custom</span>
+                      <span className="text-sm font-semibold text-slate-800">{tr("Custom")}</span>
                       <span className="mt-0.5 block text-xs leading-snug text-slate-500">
-                        Configure every option manually below.
+                        {tr("Configure every option manually below.")}
                       </span>
                     </span>
                   </button>
@@ -607,7 +608,7 @@ export function NewTaskPage() {
             </div>
 
             <button type="button" className="btn-secondary mt-4 text-xs" onClick={preview}>
-              <TerminalSquare className="h-3.5 w-3.5" /> Preview command
+              <TerminalSquare className="h-3.5 w-3.5" /> {tr("Preview command")}
               <ChevronDown className="h-3 w-3" />
             </button>
             {showPreview && (
@@ -619,7 +620,7 @@ export function NewTaskPage() {
 
           {/* Step 3: consent */}
           <div className="card p-5">
-            <div className="mb-2 text-sm font-semibold text-slate-700">3 · Authorization</div>
+            <div className="mb-2 text-sm font-semibold text-slate-700">{tr("3 · Authorization")}</div>
             <label
               className={cn(
                 'flex cursor-pointer items-start gap-3 rounded-lg border p-4 transition-colors',
@@ -641,22 +642,20 @@ export function NewTaskPage() {
                 {needsConsent ? (
                   <>
                     <span className="flex items-center gap-1.5 font-medium text-slate-700">
-                      <ShieldAlert className="h-4 w-4 text-amber-600" /> I am authorized to scan
-                      this target
+                      <ShieldAlert className="h-4 w-4 text-amber-600" /> {tr("I am authorized to scan this target")}
                     </span>
                     <span className="mt-1 block text-xs text-slate-500">
-                      {plugin.safety.consent_message ??
-                        'Only scan systems you own or are explicitly permitted to assess.'}
+                      {plugin.safety.consent_message ?? tr('Only scan systems you own or are explicitly permitted to assess.')}
                     </span>
                     {plugin.safety.allowed_targets.length > 0 && (
                       <span className="mt-1 block font-mono text-[11px] text-slate-400">
-                        allowed: {plugin.safety.allowed_targets.join(', ')}
+                        {tr("allowed:")} {plugin.safety.allowed_targets.join(', ')}
                       </span>
                     )}
                   </>
                 ) : (
                   <span className="text-slate-500">
-                    This scanner does not require additional consent confirmation.
+                    {tr("This scanner does not require additional consent confirmation.")}
                   </span>
                 )}
               </span>
@@ -667,11 +666,11 @@ export function NewTaskPage() {
 
           <div className="flex items-center justify-end gap-3">
             {isViewer && (
-              <span className="text-xs text-slate-400">Your role is read-only.</span>
+              <span className="text-xs text-slate-400">{tr("Your role is read-only.")}</span>
             )}
             <button className="btn-primary" onClick={start} disabled={!canStart}>
               <Play className="h-4 w-4" />
-              {busy ? 'Starting…' : 'Start scan'}
+              {busy ? tr('Starting…') : tr('Start scan')}
             </button>
           </div>
         </>

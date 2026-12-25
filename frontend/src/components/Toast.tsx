@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 // Minimal toast system (v3.1.3): fixed bottom-right stack with optional
 // SPA links, auto-dismiss, manual close. Mounted once in App so toasts
 // survive route navigation (e.g. "attack launched" survives the jump to
@@ -38,6 +39,7 @@ export function useToast(): ToastApi {
 const DEFAULT_TTL = 10_000
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const { t: tr } = useI18n()
   const [items, setItems] = useState<ToastItem[]>([])
   const nextId = useRef(1)
 
@@ -87,7 +89,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                     ))}
                     {t.links.length > 6 && (
                       <span className="self-center text-[11px] text-slate-400">
-                        +{t.links.length - 6} more
+                        +{t.links.length - 6} {tr("more")}
                       </span>
                     )}
                   </div>
@@ -95,7 +97,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               </div>
               <button
                 type="button"
-                aria-label="Dismiss"
+                aria-label={tr("Dismiss")}
                 className={cn(
                   'shrink-0 rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600',
                 )}

@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -9,6 +10,7 @@ import { Spinner, ErrorNote, EmptyState } from '@/components/ui'
 import { cn } from '@/utils/format'
 
 export function ScannersPage() {
+  const { t: tr } = useI18n()
   const { data, isLoading, error } = useQuery({
     queryKey: ['plugins'],
     queryFn: () => request<{ items: Plugin[] }>('/plugins'),
@@ -30,8 +32,8 @@ export function ScannersPage() {
     return true
   })
 
-  if (isLoading) return <Spinner label="Loading scanner catalog…" />
-  if (error) return <ErrorNote message={error instanceof Error ? error.message : 'Failed to load'} />
+  if (isLoading) return <Spinner label={tr('Loading scanner catalog…')} />
+  if (error) return <ErrorNote message={error instanceof Error ? error.message : tr('Failed to load')} />
 
   return (
     <div className="space-y-5">
@@ -40,10 +42,10 @@ export function ScannersPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             className="input pl-9"
-            placeholder="Search scanners, tags…"
+            placeholder={tr("Search scanners, tags…")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search scanners"
+            aria-label={tr("Search scanners")}
           />
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -66,7 +68,7 @@ export function ScannersPage() {
       {filtered.length === 0 ? (
         <EmptyState
           icon={<SearchX className="h-8 w-8" />}
-          title="No scanners match"
+          title={tr("No scanners match")}
           description="Try a different search or category."
         />
       ) : (
@@ -105,6 +107,7 @@ function CategoryChip({
 }
 
 function PluginCard({ plugin }: { plugin: Plugin }) {
+  const { t: tr } = useI18n()
   const startable = plugin.available && plugin.enabled
   return (
     <div
@@ -122,10 +125,10 @@ function PluginCard({ plugin }: { plugin: Plugin }) {
           <div>
             <h3 className="text-sm font-semibold text-slate-800">{plugin.name}</h3>
             <div className="text-xs text-slate-400">
-              {plugin.id} · v{plugin.version}
+              {plugin.id} {tr("· v")}{plugin.version}
               {plugin.engine.type === 'native' && (
                 <span className="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
-                  native
+                  {tr("native")}
                 </span>
               )}
             </div>
@@ -150,19 +153,19 @@ function PluginCard({ plugin }: { plugin: Plugin }) {
 
       {!plugin.available && (
         <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 ring-1 ring-amber-100">
-          Missing binaries: <span className="font-mono">{plugin.missing_binaries.join(', ')}</span>
+          {tr("Missing binaries:")} <span className="font-mono">{plugin.missing_binaries.join(', ')}</span>
         </div>
       )}
       {!plugin.enabled && (
         <div className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-500">
-          Disabled by administrator.
+          {tr("Disabled by administrator.")}
         </div>
       )}
 
       <div className="mt-auto flex items-center justify-between pt-1">
         <span className="text-xs text-slate-400">
-          {plugin.safety.max_concurrent} parallel ·{' '}
-          {plugin.safety.max_per_hour > 0 ? `${plugin.safety.max_per_hour}/hour` : 'unlimited'}
+          {plugin.safety.max_concurrent} {tr("parallel ·")}{' '}
+          {plugin.safety.max_per_hour > 0 ? `${plugin.safety.max_per_hour}/hour` : tr('unlimited')}
         </span>
         <Link
           to={`/tasks/new?plugin=${plugin.id}`}
@@ -170,7 +173,7 @@ function PluginCard({ plugin }: { plugin: Plugin }) {
           aria-disabled={!startable}
         >
           <CirclePlus className="h-3.5 w-3.5" />
-          {startable ? 'New task' : 'Unavailable'}
+          {startable ? tr('New task') : tr('Unavailable')}
         </Link>
       </div>
     </div>

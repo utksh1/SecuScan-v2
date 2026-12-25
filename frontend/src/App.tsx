@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n'
 import { useState } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -33,13 +34,14 @@ const queryClient = new QueryClient({
 })
 
 function ProtectedLayout() {
+  const { t: tr } = useI18n()
   const { user, ready } = useAuth()
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-surface-page">
         <div className="flex items-center gap-3 text-sm text-slate-500">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" />
-          Restoring session…
+          {tr("Restoring session…")}
         </div>
       </div>
     )
@@ -55,13 +57,14 @@ function ProtectedLayout() {
 }
 
 function NotFound() {
+  const { t: tr } = useI18n()
   return (
     <EmptyState
-      title="Page not found"
+      title={tr("Page not found")}
       description="The page you are looking for does not exist."
       action={
         <Link className="btn-primary" to="/">
-          Back to dashboard
+          {tr("Back to dashboard")}
         </Link>
       }
     />
